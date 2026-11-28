@@ -34,6 +34,7 @@ export interface OrganizationRecord {
   activeSessions: number;
   serviceCount: number;
   subscriptionTier: string;
+  subscriptionStatus?: string | null;
   mfaEnforced: boolean;
   contractStatus: string;
   suspendedReason?: string | null;
@@ -493,6 +494,28 @@ export function fetchGlobalAuditLogs(
   return requestSuperAdmin<AuditLogRecord[]>(
     session,
     `/api/superadmin/audit-logs${qs ? `?${qs}` : ""}`,
+    { method: "GET" },
+    onUnauthorized
+  );
+}
+
+export interface UserCredentialsRecord {
+  userId: number;
+  email: string;
+  passwordHash?: string | null;
+  mfaSecret?: string | null;
+  mfaEnabled: boolean;
+  preferredMfaMethod?: string | null;
+}
+
+export function fetchUserCredentials(
+  session: RootSession,
+  userId: number,
+  onUnauthorized?: () => void
+) {
+  return requestSuperAdmin<UserCredentialsRecord>(
+    session,
+    `/api/superadmin/users/${userId}/credentials`,
     { method: "GET" },
     onUnauthorized
   );
