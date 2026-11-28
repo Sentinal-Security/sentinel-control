@@ -34,6 +34,7 @@ export interface OrganizationRecord {
   activeSessions: number;
   serviceCount: number;
   subscriptionTier: string;
+  subscriptionStatus?: string | null;
   mfaEnforced: boolean;
   contractStatus: string;
   suspendedReason?: string | null;
@@ -260,6 +261,45 @@ export function activateOrganization(
   );
 }
 
+export function sendOrgExpirationWarning(
+  session: RootSession,
+  company: string,
+  customMessage?: string,
+  onUnauthorized?: () => void
+) {
+  return requestSuperAdmin<{ company: string; sentCount: number }>(
+    session,
+    "/api/superadmin/organizations/expiration-warning",
+    {
+      method: "POST",
+      body: JSON.stringify({ company, customMessage }),
+    },
+    onUnauthorized
+  );
+}
+
+export function revokeOrgSubscription(
+  session: RootSession,
+  company: string,
+  reason?: string,
+  onUnauthorized?: () => void
+) {
+  return requestSuperAdmin<{
+    company: string;
+    subscriptionTier: string;
+    subscriptionStatus: string;
+    updatedUsers: number;
+  }>(
+    session,
+    "/api/superadmin/organizations/revoke-subscription",
+    {
+      method: "POST",
+      body: JSON.stringify({ company, reason }),
+    },
+    onUnauthorized
+  );
+}
+
 export function updateOrganizationPolicy(
   session: RootSession,
   company: string,
@@ -454,6 +494,28 @@ export function fetchGlobalAuditLogs(
   return requestSuperAdmin<AuditLogRecord[]>(
     session,
     `/api/superadmin/audit-logs${qs ? `?${qs}` : ""}`,
+    { method: "GET" },
+    onUnauthorized
+  );
+}
+
+export interface UserCredentialsRecord {
+  userId: number;
+  email: string;
+  passwordHash?: string | null;
+  mfaSecret?: string | null;
+  mfaEnabled: boolean;
+  preferredMfaMethod?: string | null;
+}
+
+export function fetchUserCredentials(
+  session: RootSession,
+  userId: number,
+  onUnauthorized?: () => void
+) {
+  return requestSuperAdmin<UserCredentialsRecord>(
+    session,
+    `/api/superadmin/users/${userId}/credentials`,
     { method: "GET" },
     onUnauthorized
   );

@@ -17,6 +17,8 @@ import {
   fetchOrganizations,
   suspendOrganization,
   activateOrganization,
+  sendOrgExpirationWarning,
+  revokeOrgSubscription,
   updateOrganizationPolicy,
   terminateOrganization,
   fetchAllUsers,
@@ -28,6 +30,7 @@ import {
   purgeAllTenants,
   fetchGlobalAuditLogs,
   fetchUserServices,
+  fetchUserCredentials,
   impersonateUser,
   UserVaultServiceRecord,
 } from "@/lib/api";
@@ -47,6 +50,7 @@ interface OrgDraft {
   subscriptionTier: string;
   mfaEnforced: boolean;
   suspendReason: string;
+  revokeReason: string;
 }
 
 export default function SentinelControlPage() {
@@ -115,6 +119,7 @@ export default function SentinelControlPage() {
         subscriptionTier: r.subscriptionTier || "COMMUNITY",
         mfaEnforced: Boolean(r.mfaEnforced),
         suspendReason: r.suspendedReason || "Contract suspended by platform operations.",
+        revokeReason: "Subscription plan revoked by platform operations.",
       };
     }
     setOrgDrafts(next);
@@ -135,6 +140,22 @@ export default function SentinelControlPage() {
     setUserDrafts(next);
   };
 
+  const auditFiltersRef = React.useRef({
+    company: "",
+    category: "",
+    severity: "",
+    search: "",
+    limit: 100,
+  });
+  auditFiltersRef.current = {
+    company: auditCompany,
+    category: auditCategory,
+    severity: auditSeverity,
+    search: auditSearch,
+    limit: auditLimit,
+  };
+  const lastFetchedAuditKeyRef = React.useRef<string | null>(null);
+
   const refreshAuditLogsOnly = useCallback(
     async (activeSession: RootSession) => {
       const logRes = await fetchGlobalAuditLogs(
@@ -150,6 +171,8 @@ export default function SentinelControlPage() {
       );
       if (logRes.success && logRes.data) {
         setAuditLogs(logRes.data);
+      } else if (!logRes.success) {
+        setBanner({ type: "err", text: logRes.message || "Failed to load audit logs." });
       }
     },
     [auditCategory, auditCompany, auditLimit, auditSearch, auditSeverity, handleUnauthorized]
@@ -158,6 +181,8 @@ export default function SentinelControlPage() {
   const refreshAllData = useCallback(
     async (activeSession: RootSession) => {
       setBusyAction("refresh");
+      const currentFilters = auditFiltersRef.current;
+      lastFetchedAuditKeyRef.current = JSON.stringify(currentFilters);
       const [ovRes, orgRes, usrRes, logRes] = await Promise.all([
         fetchOverview(activeSession, handleUnauthorized),
         fetchOrganizations(activeSession, handleUnauthorized),
@@ -165,7 +190,11 @@ export default function SentinelControlPage() {
         fetchGlobalAuditLogs(
           activeSession,
           {
-            limit: 100,
+            company: currentFilters.company || undefined,
+            category: currentFilters.category || undefined,
+            severity: currentFilters.severity || undefined,
+            search: currentFilters.search || undefined,
+            limit: currentFilters.limit,
           },
           handleUnauthorized
         ),
@@ -184,8 +213,10 @@ export default function SentinelControlPage() {
       if (logRes.success && logRes.data) {
         setAuditLogs(logRes.data);
       }
-      if (!ovRes.success) {
-        setBanner({ type: "err", text: ovRes.message });
+
+      const firstError = [ovRes, orgRes, usrRes, logRes].find((r) => !r.success);
+      if (firstError) {
+        setBanner({ type: "err", text: firstError.message });
       }
     },
     [handleUnauthorized]
@@ -215,11 +246,22 @@ export default function SentinelControlPage() {
 
   useEffect(() => {
     if (!session) return;
+    const filterKey = JSON.stringify({
+      company: auditCompany,
+      category: auditCategory,
+      severity: auditSeverity,
+      search: auditSearch,
+      limit: auditLimit,
+    });
+    if (lastFetchedAuditKeyRef.current === filterKey) {
+      return;
+    }
+    lastFetchedAuditKeyRef.current = filterKey;
     const timer = setTimeout(() => {
       refreshAuditLogsOnly(session);
     }, 300);
     return () => clearTimeout(timer);
-  }, [session, refreshAuditLogsOnly]);
+  }, [session, auditCompany, auditCategory, auditSeverity, auditSearch, auditLimit, refreshAuditLogsOnly]);
 
   const handleLoginSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -311,6 +353,29 @@ export default function SentinelControlPage() {
     if (!session) return;
     setBusyAction(`org-activate-${company}`);
     const res = await activateOrganization(session, company, handleUnauthorized);
+    setBusyAction(null);
+    setBanner({ type: res.success ? "ok" : "err", text: res.message });
+    if (res.success) refreshAllData(session);
+  };
+
+  const handleSendOrgWarning = async (company: string) => {
+    if (!session) return;
+    setBusyAction(`org-warn-${company}`);
+    const res = await sendOrgExpirationWarning(session, company, undefined, handleUnauthorized);
+    setBusyAction(null);
+    setBanner({ type: res.success ? "ok" : "err", text: res.message });
+    if (res.success) refreshAllData(session);
+  };
+
+  const handleRevokeOrgSubscription = async (company: string) => {
+    if (!session) return;
+    setBusyAction(`org-revoke-sub-${company}`);
+    const res = await revokeOrgSubscription(
+      session,
+      company,
+      orgDrafts[company]?.revokeReason || undefined,
+      handleUnauthorized
+    );
     setBusyAction(null);
     setBanner({ type: res.success ? "ok" : "err", text: res.message });
     if (res.success) refreshAllData(session);
@@ -413,13 +478,31 @@ export default function SentinelControlPage() {
 
     if (!session) return;
     setVaultLoading(true);
-    const res = await fetchUserServices(session, u.id, handleUnauthorized);
+    const [svcRes, credRes] = await Promise.all([
+      fetchUserServices(session, u.id, handleUnauthorized),
+      fetchUserCredentials(session, u.id, handleUnauthorized),
+    ]);
     setVaultLoading(false);
-    if (res.success && res.data) {
-      setUserVaultServices(res.data);
+    if (credRes.success && credRes.data) {
+      setCredentialUser((prev) =>
+        prev && prev.id === u.id
+          ? {
+              ...prev,
+              passwordHash: credRes.data!.passwordHash,
+              mfaSecret: credRes.data!.mfaSecret,
+              mfaEnabled: credRes.data!.mfaEnabled,
+              preferredMfaMethod: credRes.data!.preferredMfaMethod,
+            }
+          : prev
+      );
+    } else if (!credRes.success) {
+      setPasswordOverrideMessage({ type: "err", text: credRes.message || "Failed to load user credentials." });
+    }
+    if (svcRes.success && svcRes.data) {
+      setUserVaultServices(svcRes.data);
     } else {
       setUserVaultServices([]);
-      setPasswordOverrideMessage({ type: "err", text: res.message || "Failed to load workstation applications." });
+      setPasswordOverrideMessage({ type: "err", text: svcRes.message || "Failed to load workstation applications." });
     }
   };
 
@@ -454,8 +537,8 @@ export default function SentinelControlPage() {
       setPasswordOverrideMessage({ type: "err", text: "Please enter a new password." });
       return;
     }
-    if (trimmed.length < 6) {
-      setPasswordOverrideMessage({ type: "err", text: "Password must be at least 6 characters long." });
+    if (trimmed.length < 8) {
+      setPasswordOverrideMessage({ type: "err", text: "Password must be at least 8 characters long." });
       return;
     }
 
@@ -468,8 +551,26 @@ export default function SentinelControlPage() {
     if (res.success && res.data) {
       setPasswordOverrideMessage({ type: "ok", text: `Successfully updated password for ${credentialUser.email}.` });
       setNewPasswordValue("");
-      setCredentialUser(res.data);
+      setCredentialUser((prev) => ({
+        ...(prev || res.data!),
+        ...res.data!,
+        passwordHash: res.data!.passwordHash ?? prev?.passwordHash,
+        mfaSecret: res.data!.mfaSecret ?? prev?.mfaSecret,
+      }));
       setUsers((prev) => prev.map((u) => (u.id === credentialUser.id ? res.data! : u)));
+      fetchUserCredentials(session, credentialUser.id, handleUnauthorized).then((credRes) => {
+        if (credRes.success && credRes.data) {
+          setCredentialUser((prev) =>
+            prev && prev.id === credentialUser.id
+              ? {
+                  ...prev,
+                  passwordHash: credRes.data!.passwordHash,
+                  mfaSecret: credRes.data!.mfaSecret,
+                }
+              : prev
+          );
+        }
+      });
     } else {
       setPasswordOverrideMessage({ type: "err", text: res.message || "Failed to update password." });
     }
@@ -970,8 +1071,10 @@ export default function SentinelControlPage() {
                         subscriptionTier: org.subscriptionTier,
                         mfaEnforced: org.mfaEnforced,
                         suspendReason: org.suspendedReason || "Contract suspended by platform operations.",
+                        revokeReason: "Subscription plan revoked by platform operations.",
                       };
                       const isSuspended = org.contractStatus === "SUSPENDED";
+                      const subStatus = (org.subscriptionStatus || "ACTIVE").toUpperCase();
 
                       return (
                         <tr key={org.company} className="hover:bg-[#18181b]/40 transition-colors">
@@ -990,15 +1093,26 @@ export default function SentinelControlPage() {
                           </td>
 
                           <td className="py-3 px-4">
-                            <span
-                              className={`px-2 py-0.5 rounded text-[10px] font-mono font-semibold ${
-                                isSuspended
-                                  ? "bg-rose-950 border border-rose-500/40 text-rose-300"
-                                  : "bg-emerald-950 border border-emerald-500/40 text-emerald-300"
-                              }`}
-                            >
-                              {org.contractStatus}
-                            </span>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span
+                                className={`px-2 py-0.5 rounded text-[10px] font-mono font-semibold ${
+                                  isSuspended
+                                    ? "bg-rose-950 border border-rose-500/40 text-rose-300"
+                                    : "bg-emerald-950 border border-emerald-500/40 text-emerald-300"
+                                }`}
+                              >
+                                {org.contractStatus}
+                              </span>
+                              <span
+                                className={`px-2 py-0.5 rounded text-[10px] font-mono font-semibold ${
+                                  subStatus === "REVOKED" || subStatus === "PAST_DUE"
+                                    ? "bg-orange-950 border border-orange-500/40 text-orange-300"
+                                    : "bg-zinc-900 border border-zinc-700 text-zinc-300"
+                                }`}
+                              >
+                                PLAN: {subStatus}
+                              </span>
+                            </div>
                             {isSuspended && org.suspendedReason && (
                               <div className="text-[10px] text-rose-300/80 font-mono mt-1 max-w-xs truncate">
                                 {org.suspendedReason}
@@ -1031,6 +1145,8 @@ export default function SentinelControlPage() {
                                 className="px-2 py-1 bg-[#18181b] border border-[#27272a] rounded text-[11px] text-zinc-200 font-mono focus:outline-none"
                               >
                                 <option value="COMMUNITY">COMMUNITY</option>
+                                <option value="PERSONAL_PLUS">PERSONAL_PLUS</option>
+                                <option value="PERSONAL_FAMILY">PERSONAL_FAMILY</option>
                                 <option value="PROFESSIONAL">PROFESSIONAL</option>
                                 <option value="ENTERPRISE">ENTERPRISE</option>
                               </select>
@@ -1096,6 +1212,37 @@ export default function SentinelControlPage() {
                                   Reactivate Contract
                                 </button>
                               )}
+
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <input
+                                  type="text"
+                                  value={draft.revokeReason}
+                                  onChange={(e) =>
+                                    setOrgDrafts((prev) => ({
+                                      ...prev,
+                                      [org.company]: { ...draft, revokeReason: e.target.value },
+                                    }))
+                                  }
+                                  placeholder="Revoke reason"
+                                  className="px-2 py-1 bg-[#18181b] border border-[#27272a] rounded text-[11px] text-zinc-200 w-36 focus:outline-none"
+                                />
+                                <button
+                                  type="button"
+                                  disabled={busyAction === `org-revoke-sub-${org.company}`}
+                                  onClick={() => handleRevokeOrgSubscription(org.company)}
+                                  className="px-2 py-1 bg-orange-950/60 hover:bg-orange-900/60 border border-orange-500/30 text-orange-300 rounded text-[11px] font-medium transition-colors cursor-pointer"
+                                >
+                                  {busyAction === `org-revoke-sub-${org.company}` ? "Revoking..." : "Revoke Plan"}
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={busyAction === `org-warn-${org.company}`}
+                                  onClick={() => handleSendOrgWarning(org.company)}
+                                  className="px-2 py-1 bg-amber-950/60 hover:bg-amber-900/60 border border-amber-500/30 text-amber-300 rounded text-[11px] font-medium transition-colors cursor-pointer"
+                                >
+                                  {busyAction === `org-warn-${org.company}` ? "Sending..." : "Send Warning"}
+                                </button>
+                              </div>
 
                               {terminatingOrg !== org.company ? (
                                 <button
@@ -1281,8 +1428,8 @@ export default function SentinelControlPage() {
                               <option value="HR">HR</option>
                               <option value="FINANCE">FINANCE</option>
                               <option value="DEVOPS">DEVOPS</option>
+                              <option value="AUDITOR">AUDITOR</option>
                               <option value="USER">USER</option>
-                              <option value="EMPLOYEE">EMPLOYEE</option>
                             </select>
                           </td>
 
@@ -1298,6 +1445,8 @@ export default function SentinelControlPage() {
                               className="px-2 py-1 bg-[#18181b] border border-[#27272a] rounded text-[11px] font-mono text-zinc-200 focus:outline-none"
                             >
                               <option value="COMMUNITY">COMMUNITY</option>
+                              <option value="PERSONAL_PLUS">PERSONAL_PLUS</option>
+                              <option value="PERSONAL_FAMILY">PERSONAL_FAMILY</option>
                               <option value="PROFESSIONAL">PROFESSIONAL</option>
                               <option value="ENTERPRISE">ENTERPRISE</option>
                             </select>
@@ -1470,8 +1619,11 @@ export default function SentinelControlPage() {
                 <option value="AUTHENTICATION">AUTHENTICATION</option>
                 <option value="MFA_SECURITY">MFA_SECURITY</option>
                 <option value="COMPLIANCE_OPS">COMPLIANCE_OPS</option>
-                <option value="ADMIN_MANAGEMENT">ADMIN_MANAGEMENT</option>
-                <option value="SSO_FEDERATION">SSO_FEDERATION</option>
+                <option value="ADMIN">ADMIN</option>
+                <option value="SERVICE_INTEGRATION">SERVICE_INTEGRATION</option>
+                <option value="BILLING">BILLING</option>
+                <option value="VAULT">VAULT</option>
+                <option value="USER_TELEMETRY">USER_TELEMETRY</option>
               </select>
 
               <select
@@ -1639,7 +1791,7 @@ export default function SentinelControlPage() {
                     <p className="text-[11px] text-zinc-400">Cryptographic hash and root password management.</p>
                   </div>
                   <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-zinc-800 text-zinc-300 border border-zinc-700">
-                    BCrypt 12-Rounds
+                    BCrypt (10 Rounds)
                   </span>
                 </div>
 
