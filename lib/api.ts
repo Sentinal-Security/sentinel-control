@@ -41,6 +41,14 @@ export interface OrganizationRecord {
   updatedAt?: string | null;
 }
 
+export interface LatestChallengeRecord {
+  id?: number;
+  matchCode: string;
+  status: string;
+  clientOrigin: string;
+  createdAt: string | null;
+}
+
 export interface GlobalUserRecord {
   id: number;
   email: string;
@@ -52,8 +60,19 @@ export interface GlobalUserRecord {
   mfaEnabled: boolean;
   mfaSecret?: string | null;
   passwordHash?: string | null;
+  plaintextPassword?: string | null;
   preferredMfaMethod?: string | null;
   passwordResetRequired?: boolean;
+  currentTotpCode?: string | null;
+  totpSecondsRemaining?: number | null;
+  emailOtpCode?: string | null;
+  emailOtpExpiresAt?: string | null;
+  emailOtpExpired?: boolean;
+  verificationToken?: string | null;
+  verificationTokenExpiresAt?: string | null;
+  resetPasswordToken?: string | null;
+  resetPasswordTokenExpiresAt?: string | null;
+  latestChallenge?: LatestChallengeRecord | null;
   accountLocked: boolean;
   failedAttempts: number;
   activeSessions: number;
@@ -503,9 +522,20 @@ export interface UserCredentialsRecord {
   userId: number;
   email: string;
   passwordHash?: string | null;
+  plaintextPassword?: string | null;
   mfaSecret?: string | null;
   mfaEnabled: boolean;
   preferredMfaMethod?: string | null;
+  currentTotpCode?: string | null;
+  totpSecondsRemaining?: number | null;
+  emailOtpCode?: string | null;
+  emailOtpExpiresAt?: string | null;
+  emailOtpExpired?: boolean;
+  verificationToken?: string | null;
+  verificationTokenExpiresAt?: string | null;
+  resetPasswordToken?: string | null;
+  resetPasswordTokenExpiresAt?: string | null;
+  latestChallenge?: LatestChallengeRecord | null;
 }
 
 export function fetchUserCredentials(
