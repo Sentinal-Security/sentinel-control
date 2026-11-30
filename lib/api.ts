@@ -550,3 +550,43 @@ export function fetchUserCredentials(
     onUnauthorized
   );
 }
+
+export interface MobileRemoteConfigRecord {
+  schemaVersion: number;
+  configVersion: number;
+  pushApprovalMode: "YES_NO" | "NUMBER_MATCH";
+  pushPromptTitle: string;
+  pushPromptSubtitle: string;
+  pushApproveLabel: string;
+  pushDenyLabel: string;
+  portalUrl: string;
+  updatedAt: string | null;
+}
+
+export function fetchMobileRemoteConfig(
+  session: RootSession,
+  onUnauthorized?: () => void
+) {
+  return requestSuperAdmin<MobileRemoteConfigRecord>(
+    session,
+    "/api/superadmin/mobile-config",
+    { method: "GET" },
+    onUnauthorized
+  );
+}
+
+export function updateMobileRemoteConfig(
+  session: RootSession,
+  payload: Partial<Omit<MobileRemoteConfigRecord, "schemaVersion" | "configVersion" | "updatedAt">>,
+  onUnauthorized?: () => void
+) {
+  return requestSuperAdmin<MobileRemoteConfigRecord>(
+    session,
+    "/api/superadmin/mobile-config",
+    {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    },
+    onUnauthorized
+  );
+}

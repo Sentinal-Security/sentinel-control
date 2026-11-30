@@ -32,6 +32,9 @@ import {
   fetchUserServices,
   fetchUserCredentials,
   impersonateUser,
+  fetchMobileRemoteConfig,
+  updateMobileRemoteConfig,
+  MobileRemoteConfigRecord,
   UserVaultServiceRecord,
 } from "@/lib/api";
 
@@ -101,6 +104,8 @@ export default function SentinelControlPage() {
   const [newPasswordValue, setNewPasswordValue] = useState("");
   const [passwordOverrideLoading, setPasswordOverrideLoading] = useState(false);
   const [passwordOverrideMessage, setPasswordOverrideMessage] = useState<{ type: "ok" | "err"; text: string } | null>(null);
+  const [mobileConfig, setMobileConfig] = useState<MobileRemoteConfigRecord | null>(null);
+  const [mobileConfigSaving, setMobileConfigSaving] = useState(false);
 
   const [auditCompany, setAuditCompany] = useState("");
   const [auditCategory, setAuditCategory] = useState("");
@@ -185,7 +190,7 @@ export default function SentinelControlPage() {
       setBusyAction("refresh");
       const currentFilters = auditFiltersRef.current;
       lastFetchedAuditKeyRef.current = JSON.stringify(currentFilters);
-      const [ovRes, orgRes, usrRes, logRes] = await Promise.all([
+      const [ovRes, orgRes, usrRes, logRes, mobCfgRes] = await Promise.all([
         fetchOverview(activeSession, handleUnauthorized),
         fetchOrganizations(activeSession, handleUnauthorized),
         fetchAllUsers(activeSession, handleUnauthorized),
@@ -200,6 +205,7 @@ export default function SentinelControlPage() {
           },
           handleUnauthorized
         ),
+        fetchMobileRemoteConfig(activeSession, handleUnauthorized),
       ]);
       setBusyAction(null);
 
@@ -214,6 +220,9 @@ export default function SentinelControlPage() {
       }
       if (logRes.success && logRes.data) {
         setAuditLogs(logRes.data);
+      }
+      if (mobCfgRes.success && mobCfgRes.data) {
+        setMobileConfig(mobCfgRes.data);
       }
 
       const firstError = [ovRes, orgRes, usrRes, logRes].find((r) => !r.success);
@@ -966,6 +975,121 @@ export default function SentinelControlPage() {
                 </div>
               </div>
             </div>
+
+            {/* Mobile Remote Config (Hybrid Control) */}
+            {mobileConfig && (
+              <div className="p-5 rounded-xl bg-[#121215] border border-[#27272a] space-y-4">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div>
+                    <h2 className="text-sm font-bold text-white">Mobile Authenticator Remote Config</h2>
+                    <p className="text-xs text-zinc-400 mt-0.5">
+                      Live server-driven settings cached in mobile storage (no APK rebuild required).
+                    </p>
+                  </div>
+                  <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-zinc-800 text-zinc-300 border border-zinc-700">
+                    v{mobileConfig.configVersion}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-mono text-zinc-400 mb-1">Push Approval Mode</label>
+                    <select
+                      value={mobileConfig.pushApprovalMode}
+                      onChange={(e) =>
+                        setMobileConfig((prev) =>
+                          prev ? { ...prev, pushApprovalMode: e.target.value as "YES_NO" | "NUMBER_MATCH" } : prev
+                        )
+                      }
+                      className="w-full px-3 py-2 bg-[#18181b] border border-[#27272a] rounded-lg text-xs text-white focus:outline-none focus:border-cyan-500"
+                    >
+                      <option value="YES_NO">YES_NO (Approve / Deny)</option>
+                      <option value="NUMBER_MATCH">NUMBER_MATCH (3-Number Challenge)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-mono text-zinc-400 mb-1">Approve Button Label</label>
+                    <input
+                      type="text"
+                      value={mobileConfig.pushApproveLabel}
+                      onChange={(e) =>
+                        setMobileConfig((prev) => (prev ? { ...prev, pushApproveLabel: e.target.value } : prev))
+                      }
+                      className="w-full px-3 py-2 bg-[#18181b] border border-[#27272a] rounded-lg text-xs text-white focus:outline-none focus:border-cyan-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-mono text-zinc-400 mb-1">Deny Button Label</label>
+                    <input
+                      type="text"
+                      value={mobileConfig.pushDenyLabel}
+                      onChange={(e) =>
+                        setMobileConfig((prev) => (prev ? { ...prev, pushDenyLabel: e.target.value } : prev))
+                      }
+                      className="w-full px-3 py-2 bg-[#18181b] border border-[#27272a] rounded-lg text-xs text-white focus:outline-none focus:border-cyan-500"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-mono text-zinc-400 mb-1">Prompt Title</label>
+                    <input
+                      type="text"
+                      value={mobileConfig.pushPromptTitle}
+                      onChange={(e) =>
+                        setMobileConfig((prev) => (prev ? { ...prev, pushPromptTitle: e.target.value } : prev))
+                      }
+                      className="w-full px-3 py-2 bg-[#18181b] border border-[#27272a] rounded-lg text-xs text-white focus:outline-none focus:border-cyan-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-mono text-zinc-400 mb-1">Prompt Subtitle</label>
+                    <input
+                      type="text"
+                      value={mobileConfig.pushPromptSubtitle}
+                      onChange={(e) =>
+                        setMobileConfig((prev) => (prev ? { ...prev, pushPromptSubtitle: e.target.value } : prev))
+                      }
+                      className="w-full px-3 py-2 bg-[#18181b] border border-[#27272a] rounded-lg text-xs text-white focus:outline-none focus:border-cyan-500"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    disabled={mobileConfigSaving}
+                    onClick={async () => {
+                      if (!session || !mobileConfig) return;
+                      setMobileConfigSaving(true);
+                      const res = await updateMobileRemoteConfig(
+                        session,
+                        {
+                          pushApprovalMode: mobileConfig.pushApprovalMode,
+                          pushPromptTitle: mobileConfig.pushPromptTitle,
+                          pushPromptSubtitle: mobileConfig.pushPromptSubtitle,
+                          pushApproveLabel: mobileConfig.pushApproveLabel,
+                          pushDenyLabel: mobileConfig.pushDenyLabel,
+                          portalUrl: mobileConfig.portalUrl,
+                        },
+                        handleUnauthorized
+                      );
+                      setMobileConfigSaving(false);
+                      if (res.success && res.data) {
+                        setMobileConfig(res.data);
+                        setBanner({ type: "ok", text: `Updated mobile remote config to v${res.data.configVersion}.` });
+                      } else {
+                        setBanner({ type: "err", text: res.message || "Failed to update mobile remote config." });
+                      }
+                    }}
+                    className="px-4 py-2 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-xs transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    {mobileConfigSaving ? "Saving..." : "Save Mobile Config"}
+                  </button>
+                </div>
+              </div>
+            )}
 
             {/* Emergency Platform Controls (Danger Zone) */}
             <div className="p-5 rounded-xl bg-[#121215] border border-rose-500/30 space-y-5">
