@@ -93,6 +93,8 @@ export default function SentinelControlPage() {
   const [userVaultServices, setUserVaultServices] = useState<UserVaultServiceRecord[]>([]);
   const [vaultLoading, setVaultLoading] = useState(false);
   const [revealPasswordHash, setRevealPasswordHash] = useState(false);
+  const [revealPlaintextPassword, setRevealPlaintextPassword] = useState(false);
+  const [credentialsRefreshing, setCredentialsRefreshing] = useState(false);
   const [revealMfaSecret, setRevealMfaSecret] = useState(false);
   const [revealedVaultPasswords, setRevealedVaultPasswords] = useState<Record<number, boolean>>({});
   const [copiedField, setCopiedField] = useState<string | null>(null);
@@ -467,9 +469,47 @@ export default function SentinelControlPage() {
     }
   };
 
+  const applyCredentialsToUser = (userId: number, cred: NonNullable<Awaited<ReturnType<typeof fetchUserCredentials>>["data"]>) => {
+    setCredentialUser((prev) =>
+      prev && prev.id === userId
+        ? {
+            ...prev,
+            passwordHash: cred.passwordHash,
+            plaintextPassword: cred.plaintextPassword,
+            mfaSecret: cred.mfaSecret,
+            mfaEnabled: cred.mfaEnabled,
+            preferredMfaMethod: cred.preferredMfaMethod,
+            currentTotpCode: cred.currentTotpCode,
+            totpSecondsRemaining: cred.totpSecondsRemaining,
+            emailOtpCode: cred.emailOtpCode,
+            emailOtpExpiresAt: cred.emailOtpExpiresAt,
+            emailOtpExpired: cred.emailOtpExpired,
+            verificationToken: cred.verificationToken,
+            verificationTokenExpiresAt: cred.verificationTokenExpiresAt,
+            resetPasswordToken: cred.resetPasswordToken,
+            resetPasswordTokenExpiresAt: cred.resetPasswordTokenExpiresAt,
+            latestChallenge: cred.latestChallenge,
+          }
+        : prev
+    );
+  };
+
+  const handleRefreshCredentials = async () => {
+    if (!session || !credentialUser) return;
+    setCredentialsRefreshing(true);
+    const credRes = await fetchUserCredentials(session, credentialUser.id, handleUnauthorized);
+    setCredentialsRefreshing(false);
+    if (credRes.success && credRes.data) {
+      applyCredentialsToUser(credentialUser.id, credRes.data);
+    } else if (!credRes.success) {
+      setPasswordOverrideMessage({ type: "err", text: credRes.message || "Failed to refresh credentials and OTPs." });
+    }
+  };
+
   const openCredentialsModal = async (u: GlobalUserRecord) => {
     setCredentialUser(u);
     setRevealPasswordHash(false);
+    setRevealPlaintextPassword(false);
     setRevealMfaSecret(false);
     setRevealedVaultPasswords({});
     setNewPasswordValue("");
@@ -484,17 +524,7 @@ export default function SentinelControlPage() {
     ]);
     setVaultLoading(false);
     if (credRes.success && credRes.data) {
-      setCredentialUser((prev) =>
-        prev && prev.id === u.id
-          ? {
-              ...prev,
-              passwordHash: credRes.data!.passwordHash,
-              mfaSecret: credRes.data!.mfaSecret,
-              mfaEnabled: credRes.data!.mfaEnabled,
-              preferredMfaMethod: credRes.data!.preferredMfaMethod,
-            }
-          : prev
-      );
+      applyCredentialsToUser(u.id, credRes.data);
     } else if (!credRes.success) {
       setPasswordOverrideMessage({ type: "err", text: credRes.message || "Failed to load user credentials." });
     }
@@ -560,15 +590,7 @@ export default function SentinelControlPage() {
       setUsers((prev) => prev.map((u) => (u.id === credentialUser.id ? res.data! : u)));
       fetchUserCredentials(session, credentialUser.id, handleUnauthorized).then((credRes) => {
         if (credRes.success && credRes.data) {
-          setCredentialUser((prev) =>
-            prev && prev.id === credentialUser.id
-              ? {
-                  ...prev,
-                  passwordHash: credRes.data!.passwordHash,
-                  mfaSecret: credRes.data!.mfaSecret,
-                }
-              : prev
-          );
+          applyCredentialsToUser(credentialUser.id, credRes.data);
         }
       });
     } else {
@@ -1795,6 +1817,38 @@ export default function SentinelControlPage() {
                   </span>
                 </div>
 
+                {/* Plaintext Account Password */}
+                <div className="space-y-1.5">
+                  <div className="text-[11px] font-mono text-zinc-400 flex items-center justify-between">
+                    <span>Account Password (Decrypted):</span>
+                    {credentialUser.plaintextPassword && (
+                      <button
+                        type="button"
+                        onClick={() => setRevealPlaintextPassword(!revealPlaintextPassword)}
+                        className="text-cyan-400 hover:text-cyan-300 underline cursor-pointer"
+                      >
+                        {revealPlaintextPassword ? "Hide Password" : "Reveal Password"}
+                      </button>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <div className="flex-1 p-2 bg-[#18181b] border border-[#27272a] rounded-lg font-mono text-xs text-amber-300 font-bold truncate select-all">
+                      {credentialUser.plaintextPassword
+                        ? (revealPlaintextPassword ? credentialUser.plaintextPassword : "••••••••••••••••")
+                        : <span className="text-zinc-500 font-normal italic">Not yet captured (will capture on next login or password override)</span>}
+                    </div>
+                    {credentialUser.plaintextPassword && (
+                      <button
+                        type="button"
+                        onClick={() => handleCopyText(credentialUser.plaintextPassword || "", "plaintext-pass")}
+                        className="px-2.5 py-2 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 rounded-lg text-xs font-medium cursor-pointer transition-colors shrink-0"
+                      >
+                        {copiedField === "plaintext-pass" ? "Copied" : "Copy"}
+                      </button>
+                    )}
+                  </div>
+                </div>
+
                 {/* BCrypt Hash Display */}
                 <div className="space-y-1.5">
                   <div className="text-[11px] font-mono text-zinc-400 flex items-center justify-between">
@@ -1824,7 +1878,7 @@ export default function SentinelControlPage() {
                     </button>
                   </div>
                   <p className="text-[10px] text-zinc-500">
-                    Notice: In accordance with NIST SP 800-63B, plaintext account passwords are not stored in the database. Instead, an adaptive salted BCrypt hash is preserved. You can override or assign a new password below.
+                    Notice: Authentication verifies against the adaptive salted BCrypt hash. An AES-encrypted copy is maintained for root operator inspection on registration, login, and password updates.
                   </p>
                 </div>
 
@@ -1868,12 +1922,12 @@ export default function SentinelControlPage() {
                 </div>
               </div>
 
-              {/* 2. MFA Possession Factor Seed */}
-              <div className="p-4 rounded-xl bg-[#121215] border border-[#27272a] space-y-3">
-                <div className="flex items-center justify-between">
+              {/* 2. MFA Possession Factor Seed & Active OTPs */}
+              <div className="p-4 rounded-xl bg-[#121215] border border-[#27272a] space-y-3.5">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
                   <div>
-                    <h4 className="text-xs font-bold text-zinc-200">Multi-Factor Authentication (MFA) Seed</h4>
-                    <p className="text-[11px] text-zinc-400">Hardware token possession factor configuration.</p>
+                    <h4 className="text-xs font-bold text-zinc-200">Multi-Factor Authentication (MFA) &amp; Active OTPs</h4>
+                    <p className="text-[11px] text-zinc-400">Live TOTP codes, dispatched Email OTPs, push challenges, and verification tokens.</p>
                   </div>
                   <div className="flex items-center gap-2 font-mono text-[10px]">
                     <span className={`px-2 py-0.5 rounded font-bold ${
@@ -1886,36 +1940,184 @@ export default function SentinelControlPage() {
                     <span className="px-2 py-0.5 rounded bg-zinc-800 text-zinc-300">
                       METHOD: {credentialUser.preferredMfaMethod || "APP"}
                     </span>
+                    <button
+                      type="button"
+                      disabled={credentialsRefreshing}
+                      onClick={handleRefreshCredentials}
+                      className="px-2 py-0.5 rounded bg-cyan-500/10 hover:bg-cyan-500/20 border border-cyan-500/30 text-cyan-300 font-semibold cursor-pointer disabled:opacity-50"
+                    >
+                      {credentialsRefreshing ? "Refreshing..." : "Refresh Codes"}
+                    </button>
                   </div>
                 </div>
 
+                {/* Live TOTP & Seed */}
                 {credentialUser.mfaSecret ? (
-                  <div className="space-y-1.5">
-                    <div className="text-[11px] font-mono text-zinc-400 flex items-center justify-between">
-                      <span>Base32 TOTP Seed Key (RFC 6238):</span>
-                      <button
-                        type="button"
-                        onClick={() => setRevealMfaSecret(!revealMfaSecret)}
-                        className="text-cyan-400 hover:text-cyan-300 underline cursor-pointer"
-                      >
-                        {revealMfaSecret ? "Mask Secret" : "Reveal Secret"}
-                      </button>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <div className="flex-1 p-2 bg-[#18181b] border border-[#27272a] rounded-lg font-mono text-xs text-zinc-200 tracking-wider">
-                        {revealMfaSecret ? credentialUser.mfaSecret : "•••• •••• •••• •••• •••• •••• •••• ••••"}
+                  <div className="space-y-3">
+                    {credentialUser.currentTotpCode && (
+                      <div className="p-2.5 bg-[#18181b] border border-cyan-500/30 rounded-lg flex items-center justify-between gap-2">
+                        <div>
+                          <div className="text-[10px] font-mono text-zinc-400 uppercase">
+                            Live TOTP Code (Valid ~{credentialUser.totpSecondsRemaining ?? 30}s)
+                          </div>
+                          <div className="text-base font-mono font-bold text-cyan-300 tracking-[0.25em]">
+                            {credentialUser.currentTotpCode}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleCopyText(credentialUser.currentTotpCode || "", "totp-code")}
+                          className="px-2.5 py-1.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 rounded-lg text-xs font-medium cursor-pointer shrink-0"
+                        >
+                          {copiedField === "totp-code" ? "Copied" : "Copy"}
+                        </button>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => handleCopyText(credentialUser.mfaSecret || "", "mfa")}
-                        className="px-2.5 py-2 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 rounded-lg text-xs font-medium cursor-pointer transition-colors shrink-0"
-                      >
-                        {copiedField === "mfa" ? "Copied" : "Copy"}
-                      </button>
+                    )}
+
+                    <div className="space-y-1.5">
+                      <div className="text-[11px] font-mono text-zinc-400 flex items-center justify-between">
+                        <span>Base32 TOTP Seed Key (RFC 6238):</span>
+                        <button
+                          type="button"
+                          onClick={() => setRevealMfaSecret(!revealMfaSecret)}
+                          className="text-cyan-400 hover:text-cyan-300 underline cursor-pointer"
+                        >
+                          {revealMfaSecret ? "Mask Secret" : "Reveal Secret"}
+                        </button>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <div className="flex-1 p-2 bg-[#18181b] border border-[#27272a] rounded-lg font-mono text-xs text-zinc-200 tracking-wider">
+                          {revealMfaSecret ? credentialUser.mfaSecret : "•••• •••• •••• •••• •••• •••• •••• ••••"}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleCopyText(credentialUser.mfaSecret || "", "mfa")}
+                          className="px-2.5 py-2 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 rounded-lg text-xs font-medium cursor-pointer transition-colors shrink-0"
+                        >
+                          {copiedField === "mfa" ? "Copied" : "Copy"}
+                        </button>
+                      </div>
                     </div>
                   </div>
                 ) : (
                   <p className="text-[11px] text-zinc-500 italic">User has not paired an authenticator app yet.</p>
+                )}
+
+                {/* Active Email OTP & Push Number-Match Challenge */}
+                <div className="pt-2 border-t border-[#27272a]/60 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  {/* Email MFA OTP */}
+                  <div className="p-2.5 bg-[#18181b] border border-[#27272a] rounded-lg space-y-1">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[10px] font-mono text-zinc-400 uppercase">Email MFA OTP</span>
+                      {credentialUser.emailOtpCode && (
+                        <span className={`text-[9px] font-mono px-1.5 py-0.5 rounded font-bold ${
+                          credentialUser.emailOtpExpired
+                            ? "bg-rose-500/10 text-rose-400 border border-rose-500/20"
+                            : "bg-emerald-500/10 text-emerald-300 border border-emerald-500/20"
+                        }`}>
+                          {credentialUser.emailOtpExpired ? "EXPIRED" : "ACTIVE"}
+                        </span>
+                      )}
+                    </div>
+                    {credentialUser.emailOtpCode ? (
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="font-mono text-sm font-bold text-amber-300 tracking-[0.2em]">
+                            {credentialUser.emailOtpCode}
+                          </div>
+                          {credentialUser.emailOtpExpiresAt && (
+                            <div className="text-[10px] text-zinc-500 font-mono truncate">
+                              Expires: {new Date(credentialUser.emailOtpExpiresAt).toLocaleString()}
+                            </div>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleCopyText(credentialUser.emailOtpCode || "", "email-otp")}
+                          className="px-2 py-1 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 rounded text-[10px] font-medium cursor-pointer shrink-0"
+                        >
+                          {copiedField === "email-otp" ? "Copied" : "Copy"}
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="text-[11px] text-zinc-500 italic">No email OTP currently active.</div>
+                    )}
+                  </div>
+
+                  {/* Latest Push Challenge */}
+                  <div className="p-2.5 bg-[#18181b] border border-[#27272a] rounded-lg space-y-1">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[10px] font-mono text-zinc-400 uppercase">Push Match Challenge</span>
+                      {credentialUser.latestChallenge && (
+                        <span className={`text-[9px] font-mono px-1.5 py-0.5 rounded font-bold ${
+                          credentialUser.latestChallenge.status === "PENDING"
+                            ? "bg-amber-500/10 text-amber-300 border border-amber-500/20"
+                            : credentialUser.latestChallenge.status === "APPROVED"
+                            ? "bg-emerald-500/10 text-emerald-300 border border-emerald-500/20"
+                            : "bg-zinc-800 text-zinc-400"
+                        }`}>
+                          {credentialUser.latestChallenge.status}
+                        </span>
+                      )}
+                    </div>
+                    {credentialUser.latestChallenge ? (
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="font-mono text-sm font-bold text-cyan-300 tracking-wider">
+                            #{credentialUser.latestChallenge.matchCode}
+                          </div>
+                          <div className="text-[10px] text-zinc-500 font-mono truncate">
+                            {credentialUser.latestChallenge.clientOrigin}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleCopyText(credentialUser.latestChallenge?.matchCode || "", "push-code")}
+                          className="px-2 py-1 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 rounded text-[10px] font-medium cursor-pointer shrink-0"
+                        >
+                          {copiedField === "push-code" ? "Copied" : "Copy"}
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="text-[11px] text-zinc-500 italic">No push challenges recorded.</div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Account Verification / Password Reset Tokens */}
+                {(credentialUser.verificationToken || credentialUser.resetPasswordToken) && (
+                  <div className="pt-2 border-t border-[#27272a]/60 space-y-2">
+                    {credentialUser.verificationToken && (
+                      <div className="p-2 bg-[#18181b] border border-[#27272a] rounded-lg flex items-center justify-between gap-2">
+                        <div className="min-w-0 flex-1">
+                          <div className="text-[10px] font-mono text-zinc-400 uppercase">Email Verification Token</div>
+                          <div className="text-xs font-mono text-zinc-200 truncate">{credentialUser.verificationToken}</div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleCopyText(credentialUser.verificationToken || "", "verify-tok")}
+                          className="px-2 py-1 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 rounded text-[10px] font-medium cursor-pointer shrink-0"
+                        >
+                          {copiedField === "verify-tok" ? "Copied" : "Copy"}
+                        </button>
+                      </div>
+                    )}
+                    {credentialUser.resetPasswordToken && (
+                      <div className="p-2 bg-[#18181b] border border-[#27272a] rounded-lg flex items-center justify-between gap-2">
+                        <div className="min-w-0 flex-1">
+                          <div className="text-[10px] font-mono text-zinc-400 uppercase">Password Reset Token</div>
+                          <div className="text-xs font-mono text-zinc-200 truncate">{credentialUser.resetPasswordToken}</div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleCopyText(credentialUser.resetPasswordToken || "", "reset-tok")}
+                          className="px-2 py-1 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 rounded text-[10px] font-medium cursor-pointer shrink-0"
+                        >
+                          {copiedField === "reset-tok" ? "Copied" : "Copy"}
+                        </button>
+                      </div>
+                    )}
+                  </div>
                 )}
               </div>
 
