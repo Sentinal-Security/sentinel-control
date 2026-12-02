@@ -57,6 +57,7 @@ export interface GlobalUserRecord {
   role: string;
   subscriptionTier: string;
   emailVerified: boolean;
+  newsletterSubscribed?: boolean;
   mfaEnabled: boolean;
   mfaSecret?: string | null;
   passwordHash?: string | null;
@@ -374,6 +375,7 @@ export function updateGlobalUser(
     subscriptionTier: string;
     emailVerified: boolean;
     accountLocked: boolean;
+    newsletterSubscribed: boolean;
     password?: string;
   }>,
   onUnauthorized?: () => void

@@ -51,6 +51,7 @@ interface UserDraft {
   subscriptionTier: string;
   emailVerified: boolean;
   accountLocked: boolean;
+  newsletterSubscribed: boolean;
 }
 
 interface OrgDraft {
@@ -149,6 +150,7 @@ export default function SentinelControlPage() {
         subscriptionTier: u.subscriptionTier || "COMMUNITY",
         emailVerified: Boolean(u.emailVerified),
         accountLocked: Boolean(u.accountLocked),
+        newsletterSubscribed: Boolean(u.newsletterSubscribed),
       };
     }
     setUserDrafts(next);
@@ -1652,6 +1654,7 @@ export default function SentinelControlPage() {
                         subscriptionTier: u.subscriptionTier,
                         emailVerified: u.emailVerified,
                         accountLocked: u.accountLocked,
+                        newsletterSubscribed: Boolean(u.newsletterSubscribed),
                       };
 
                       return (
@@ -1766,6 +1769,21 @@ export default function SentinelControlPage() {
                                   className="rounded border-[#27272a] bg-[#18181b] accent-rose-500"
                                 />
                                 <span className={draft.accountLocked ? "text-rose-400 font-bold" : ""}>Locked</span>
+                              </label>
+
+                              <label className="flex items-center gap-1.5 cursor-pointer text-zinc-300">
+                                <input
+                                  type="checkbox"
+                                  checked={draft.newsletterSubscribed}
+                                  onChange={(e) =>
+                                    setUserDrafts((prev) => ({
+                                      ...prev,
+                                      [u.id]: { ...draft, newsletterSubscribed: e.target.checked },
+                                    }))
+                                  }
+                                  className="rounded border-[#27272a] bg-[#18181b] accent-cyan-500"
+                                />
+                                <span className={draft.newsletterSubscribed ? "text-cyan-400 font-semibold" : ""}>Mautic</span>
                               </label>
                             </div>
                           </td>
