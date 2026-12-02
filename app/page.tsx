@@ -84,6 +84,12 @@ export default function SentinelControlPage() {
   const [users, setUsers] = useState<GlobalUserRecord[]>([]);
   const [userDrafts, setUserDrafts] = useState<Record<number, UserDraft>>({});
   const [auditLogs, setAuditLogs] = useState<AuditLogRecord[]>([]);
+  const [auditPage, setAuditPage] = useState(1);
+  const AUDIT_PAGE_SIZE = 10;
+  const auditTotalPages = Math.max(1, Math.ceil(auditLogs.length / AUDIT_PAGE_SIZE));
+  const safeAuditPage = Math.min(auditPage, auditTotalPages);
+  const auditPageStart = (safeAuditPage - 1) * AUDIT_PAGE_SIZE;
+  const paginatedAuditLogs = auditLogs.slice(auditPageStart, auditPageStart + AUDIT_PAGE_SIZE);
 
   // Inline Confirmations & Filters
   const [confirmGlobalLogout, setConfirmGlobalLogout] = useState(false);
@@ -1972,62 +1978,129 @@ export default function SentinelControlPage() {
                 No security audit records match the selected parameters.
               </div>
             ) : (
-              <div className="border border-[#27272a] rounded-xl overflow-hidden bg-[#121215] overflow-x-auto">
-                <table className="w-full text-left text-xs border-collapse">
-                  <thead>
-                    <tr className="border-b border-[#27272a] bg-[#18181b]/60 text-zinc-400 font-mono text-[11px]">
-                      <th className="py-3 px-4 font-semibold">ID</th>
-                      <th className="py-3 px-4 font-semibold">Timestamp</th>
-                      <th className="py-3 px-4 font-semibold">Company</th>
-                      <th className="py-3 px-4 font-semibold">Severity</th>
-                      <th className="py-3 px-4 font-semibold">Action &amp; Category</th>
-                      <th className="py-3 px-4 font-semibold">Actor</th>
-                      <th className="py-3 px-4 font-semibold">Target &amp; Details</th>
-                      <th className="py-3 px-4 font-semibold">Origin IP</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#27272a] text-zinc-300 font-mono text-[11px]">
-                    {auditLogs.map((log) => (
-                      <tr key={log.id} className="hover:bg-[#18181b]/40 transition-colors">
-                        <td className="py-2.5 px-4 text-zinc-500">#{log.id}</td>
-                        <td className="py-2.5 px-4 whitespace-nowrap text-zinc-400">{log.createdAt}</td>
-                        <td className="py-2.5 px-4 font-semibold text-zinc-200 uppercase">{log.company || "-"}</td>
+              <div className="border border-[#27272a] rounded-xl overflow-hidden bg-[#121215]">
+                {/* Mobile / Narrow Stacked Cards */}
+                <div className="md:hidden divide-y divide-[#27272a]">
+                  {paginatedAuditLogs.map((log) => (
+                    <div key={log.id} className="p-4 space-y-2">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <span className="font-mono text-[11px] text-zinc-500">#{log.id} &bull; {log.createdAt}</span>
+                        <span
+                          className={`px-2 py-0.5 rounded text-[10px] font-semibold font-mono ${
+                            log.severity === "SECURITY_ALERT"
+                              ? "bg-rose-950 border border-rose-500/40 text-rose-300"
+                              : log.severity === "WARN"
+                              ? "bg-amber-950 border border-amber-500/40 text-amber-300"
+                              : "bg-zinc-800 text-zinc-300"
+                          }`}
+                        >
+                          {log.severity}
+                        </span>
+                      </div>
+                      <div className="text-xs font-semibold text-white break-words">
+                        {log.actionType}{" "}
+                        <span className="text-[10px] text-zinc-400 font-normal">({log.category})</span>
+                      </div>
+                      <div className="text-[11px] font-mono text-zinc-300 break-all">
+                        {log.userEmail || "-"} <span className="text-zinc-500 uppercase">[{log.company || "-"}]</span>
+                      </div>
+                      <div className="text-xs text-zinc-300 break-words">
+                        {log.targetResource && (
+                          <span className="text-cyan-400 font-mono font-medium mr-1">[{log.targetResource}]</span>
+                        )}
+                        {log.details}
+                      </div>
+                      <div className="text-[10px] font-mono text-zinc-500">{log.ipAddress || "-"}</div>
+                    </div>
+                  ))}
+                </div>
 
-                        <td className="py-2.5 px-4">
-                          <span
-                            className={`px-2 py-0.5 rounded text-[10px] font-semibold ${
-                              log.severity === "SECURITY_ALERT"
-                                ? "bg-rose-950 border border-rose-500/40 text-rose-300"
-                                : log.severity === "WARN"
-                                ? "bg-amber-950 border border-amber-500/40 text-amber-300"
-                                : "bg-zinc-800 text-zinc-300"
-                            }`}
-                          >
-                            {log.severity}
-                          </span>
-                        </td>
-
-                        <td className="py-2.5 px-4">
-                          <div className="font-semibold text-white">{log.actionType}</div>
-                          <div className="text-[10px] text-zinc-400 font-sans">{log.category}</div>
-                        </td>
-
-                        <td className="py-2.5 px-4 text-zinc-300">{log.userEmail || "-"}</td>
-
-                        <td className="py-2.5 px-4 font-sans text-xs max-w-md">
-                          {log.targetResource && (
-                            <span className="text-cyan-400 font-mono font-medium mr-1">
-                              [{log.targetResource}]
-                            </span>
-                          )}
-                          <span className="text-zinc-300">{log.details}</span>
-                        </td>
-
-                        <td className="py-2.5 px-4 text-zinc-400">{log.ipAddress || "-"}</td>
+                {/* Desktop Fixed Table (no side-swipe) */}
+                <div className="hidden md:block">
+                  <table className="w-full table-fixed text-left text-xs border-collapse">
+                    <thead>
+                      <tr className="border-b border-[#27272a] bg-[#18181b]/60 text-zinc-400 font-mono text-[11px]">
+                        <th className="py-3 px-3 w-[6%] font-semibold">ID</th>
+                        <th className="py-3 px-3 w-[13%] font-semibold">Timestamp</th>
+                        <th className="py-3 px-3 w-[10%] font-semibold">Company</th>
+                        <th className="py-3 px-3 w-[10%] font-semibold">Severity</th>
+                        <th className="py-3 px-3 w-[16%] font-semibold">Action</th>
+                        <th className="py-3 px-3 w-[15%] font-semibold">Actor</th>
+                        <th className="py-3 px-3 w-[20%] font-semibold">Target &amp; Details</th>
+                        <th className="py-3 px-3 w-[10%] font-semibold">Origin IP</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
+                    </thead>
+                    <tbody className="divide-y divide-[#27272a] text-zinc-300 font-mono text-[11px]">
+                      {paginatedAuditLogs.map((log) => (
+                        <tr key={log.id} className="hover:bg-[#18181b]/40 transition-colors">
+                          <td className="py-2.5 px-3 text-zinc-500">#{log.id}</td>
+                          <td className="py-2.5 px-3 text-zinc-400 break-words">{log.createdAt}</td>
+                          <td className="py-2.5 px-3 font-semibold text-zinc-200 uppercase break-words">{log.company || "-"}</td>
+
+                          <td className="py-2.5 px-3">
+                            <span
+                              className={`inline-block px-1.5 py-0.5 rounded text-[10px] font-semibold break-all ${
+                                log.severity === "SECURITY_ALERT"
+                                  ? "bg-rose-950 border border-rose-500/40 text-rose-300"
+                                  : log.severity === "WARN"
+                                  ? "bg-amber-950 border border-amber-500/40 text-amber-300"
+                                  : "bg-zinc-800 text-zinc-300"
+                              }`}
+                            >
+                              {log.severity}
+                            </span>
+                          </td>
+
+                          <td className="py-2.5 px-3 break-words">
+                            <div className="font-semibold text-white break-all">{log.actionType}</div>
+                            <div className="text-[10px] text-zinc-400 font-sans">{log.category}</div>
+                          </td>
+
+                          <td className="py-2.5 px-3 text-zinc-300 break-all">{log.userEmail || "-"}</td>
+
+                          <td className="py-2.5 px-3 font-sans text-xs break-words">
+                            {log.targetResource && (
+                              <span className="text-cyan-400 font-mono font-medium mr-1">
+                                [{log.targetResource}]
+                              </span>
+                            )}
+                            <span className="text-zinc-300">{log.details}</span>
+                          </td>
+
+                          <td className="py-2.5 px-3 text-zinc-400 break-all">{log.ipAddress || "-"}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+
+                {/* Pagination Bar (10 per page) */}
+                <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 border-t border-[#27272a] bg-[#18181b]/40 text-xs text-zinc-400 font-mono">
+                  <span>
+                    Showing {auditPageStart + 1}–{Math.min(auditPageStart + AUDIT_PAGE_SIZE, auditLogs.length)} of {auditLogs.length}
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={safeAuditPage <= 1}
+                      onClick={() => setAuditPage((p) => Math.max(1, p - 1))}
+                      className="px-3 py-1 rounded-lg bg-[#18181b] border border-[#27272a] text-zinc-200 hover:border-zinc-500 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                    >
+                      Previous
+                    </button>
+                    <span className="text-zinc-300 px-1">
+                      Page {safeAuditPage} / {auditTotalPages}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={safeAuditPage >= auditTotalPages}
+                      onClick={() => setAuditPage((p) => Math.min(auditTotalPages, p + 1))}
+                      className="px-3 py-1 rounded-lg bg-[#18181b] border border-[#27272a] text-zinc-200 hover:border-zinc-500 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                    >
+                      Next
+                    </button>
+                  </div>
+                </div>
               </div>
             )}
           </div>
