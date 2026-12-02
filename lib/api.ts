@@ -592,3 +592,56 @@ export function updateMobileRemoteConfig(
     onUnauthorized
   );
 }
+
+export interface MauticStatusRecord {
+  enabled: boolean;
+  testEmails: string;
+  subject: string;
+  body: string;
+  subscribedUsersCount: number;
+  subscribedUsers: string[];
+  totalRecipientsCount: number;
+  lastRunAt: string | null;
+  lastSentCount: number;
+  sentNow?: number;
+}
+
+export function fetchMauticStatus(
+  session: RootSession,
+  onUnauthorized?: () => void
+) {
+  return requestSuperAdmin<MauticStatusRecord>(
+    session,
+    "/api/superadmin/mautic",
+    { method: "GET" },
+    onUnauthorized
+  );
+}
+
+export function updateMauticSettings(
+  session: RootSession,
+  payload: Partial<Pick<MauticStatusRecord, "enabled" | "testEmails" | "subject" | "body">>,
+  onUnauthorized?: () => void
+) {
+  return requestSuperAdmin<MauticStatusRecord>(
+    session,
+    "/api/superadmin/mautic",
+    {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    },
+    onUnauthorized
+  );
+}
+
+export function triggerMauticSendNow(
+  session: RootSession,
+  onUnauthorized?: () => void
+) {
+  return requestSuperAdmin<MauticStatusRecord>(
+    session,
+    "/api/superadmin/mautic/send-now",
+    { method: "POST" },
+    onUnauthorized
+  );
+}

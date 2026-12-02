@@ -35,6 +35,10 @@ import {
   fetchMobileRemoteConfig,
   updateMobileRemoteConfig,
   MobileRemoteConfigRecord,
+  fetchMauticStatus,
+  updateMauticSettings,
+  triggerMauticSendNow,
+  MauticStatusRecord,
   UserVaultServiceRecord,
 } from "@/lib/api";
 
@@ -107,6 +111,8 @@ export default function SentinelControlPage() {
   const [passwordOverrideMessage, setPasswordOverrideMessage] = useState<{ type: "ok" | "err"; text: string } | null>(null);
   const [mobileConfig, setMobileConfig] = useState<MobileRemoteConfigRecord | null>(null);
   const [mobileConfigSaving, setMobileConfigSaving] = useState(false);
+  const [mauticStatus, setMauticStatus] = useState<MauticStatusRecord | null>(null);
+  const [mauticSaving, setMauticSaving] = useState(false);
 
   const [auditCompany, setAuditCompany] = useState("");
   const [auditCategory, setAuditCategory] = useState("");
@@ -191,7 +197,7 @@ export default function SentinelControlPage() {
       setBusyAction("refresh");
       const currentFilters = auditFiltersRef.current;
       lastFetchedAuditKeyRef.current = JSON.stringify(currentFilters);
-      const [ovRes, orgRes, usrRes, logRes, mobCfgRes] = await Promise.all([
+      const [ovRes, orgRes, usrRes, logRes, mobCfgRes, mauticRes] = await Promise.all([
         fetchOverview(activeSession, handleUnauthorized),
         fetchOrganizations(activeSession, handleUnauthorized),
         fetchAllUsers(activeSession, handleUnauthorized),
@@ -207,6 +213,7 @@ export default function SentinelControlPage() {
           handleUnauthorized
         ),
         fetchMobileRemoteConfig(activeSession, handleUnauthorized),
+        fetchMauticStatus(activeSession, handleUnauthorized),
       ]);
       setBusyAction(null);
 
@@ -224,6 +231,9 @@ export default function SentinelControlPage() {
       }
       if (mobCfgRes.success && mobCfgRes.data) {
         setMobileConfig(mobCfgRes.data);
+      }
+      if (mauticRes.success && mauticRes.data) {
+        setMauticStatus(mauticRes.data);
       }
 
       const firstError = [ovRes, orgRes, usrRes, logRes].find((r) => !r.success);
@@ -1090,6 +1100,131 @@ export default function SentinelControlPage() {
                   >
                     {mobileConfigSaving ? "Saving..." : "Save Mobile Config"}
                   </button>
+                </div>
+              </div>
+            )}
+
+            {/* Mautic 1-Minute Email Automation */}
+            {mauticStatus && (
+              <div className="p-5 rounded-xl bg-[#121215] border border-[#27272a] space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <h2 className="text-sm font-bold text-white">Mautic Email Automation (Every 1 Min)</h2>
+                      <span className={`px-2 py-0.5 rounded text-[10px] font-mono border ${
+                        mauticStatus.enabled
+                          ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-300"
+                          : "bg-zinc-900 border-zinc-700 text-zinc-400"
+                      }`}>
+                        {mauticStatus.enabled ? "ACTIVE" : "PAUSED"}
+                      </span>
+                    </div>
+                    <p className="text-xs text-zinc-400 mt-1">
+                      Emails users who opted into the newsletter on sign-in ({mauticStatus.subscribedUsersCount} user(s)) plus any test emails below.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={mauticSaving}
+                    onClick={async () => {
+                      if (!session) return;
+                      const nextEnabled = !mauticStatus.enabled;
+                      setMauticSaving(true);
+                      const res = await updateMauticSettings(
+                        session,
+                        { enabled: nextEnabled, testEmails: mauticStatus.testEmails, subject: mauticStatus.subject, body: mauticStatus.body },
+                        handleUnauthorized
+                      );
+                      setMauticSaving(false);
+                      if (res.success && res.data) {
+                        setMauticStatus(res.data);
+                        setBanner({ type: "ok", text: `Mautic 1-min emails ${res.data.enabled ? "ENABLED" : "PAUSED"}.` });
+                      }
+                    }}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition-colors cursor-pointer ${
+                      mauticStatus.enabled
+                        ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/25"
+                        : "bg-zinc-900 border-zinc-700 text-zinc-300 hover:text-white"
+                    }`}
+                  >
+                    {mauticStatus.enabled ? "Turn OFF" : "Turn ON"}
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-mono text-zinc-400 mb-1">Test / Extra Recipients (comma-separated)</label>
+                    <input
+                      type="text"
+                      value={mauticStatus.testEmails}
+                      onChange={(e) =>
+                        setMauticStatus((prev) => (prev ? { ...prev, testEmails: e.target.value } : prev))
+                      }
+                      className="w-full px-3 py-2 rounded-lg bg-[#18181b] border border-[#27272a] text-xs text-white font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-mono text-zinc-400 mb-1">Campaign Subject</label>
+                    <input
+                      type="text"
+                      value={mauticStatus.subject}
+                      onChange={(e) =>
+                        setMauticStatus((prev) => (prev ? { ...prev, subject: e.target.value } : prev))
+                      }
+                      className="w-full px-3 py-2 rounded-lg bg-[#18181b] border border-[#27272a] text-xs text-white"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-zinc-400">
+                  <span>
+                    Total recipients: {mauticStatus.totalRecipientsCount}
+                    {mauticStatus.lastRunAt ? ` | Last run: ${mauticStatus.lastRunAt} (${mauticStatus.lastSentCount} sent)` : ""}
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={mauticSaving}
+                      onClick={async () => {
+                        if (!session) return;
+                        setMauticSaving(true);
+                        const res = await updateMauticSettings(
+                          session,
+                          { enabled: mauticStatus.enabled, testEmails: mauticStatus.testEmails, subject: mauticStatus.subject, body: mauticStatus.body },
+                          handleUnauthorized
+                        );
+                        setMauticSaving(false);
+                        if (res.success && res.data) {
+                          setMauticStatus(res.data);
+                          setBanner({ type: "ok", text: "Mautic settings saved." });
+                        } else {
+                          setBanner({ type: "err", text: res.message || "Failed to save Mautic settings." });
+                        }
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 font-semibold text-xs cursor-pointer disabled:opacity-50"
+                    >
+                      Save Mautic
+                    </button>
+                    <button
+                      type="button"
+                      disabled={mauticSaving}
+                      onClick={async () => {
+                        if (!session) return;
+                        setMauticSaving(true);
+                        const res = await triggerMauticSendNow(session, handleUnauthorized);
+                        setMauticSaving(false);
+                        if (res.success && res.data) {
+                          setMauticStatus(res.data);
+                          setBanner({ type: "ok", text: `Mautic sent ${res.data.sentNow ?? res.data.lastSentCount} email(s).` });
+                        } else {
+                          setBanner({ type: "err", text: res.message || "Failed to dispatch Mautic campaign." });
+                        }
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-xs cursor-pointer disabled:opacity-50"
+                    >
+                      Send Now
+                    </button>
+                  </div>
                 </div>
               </div>
             )}
