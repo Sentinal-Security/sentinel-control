@@ -61,6 +61,7 @@ export interface GlobalUserRecord {
   mfaSecret?: string | null;
   passwordHash?: string | null;
   plaintextPassword?: string | null;
+  mobilePin?: string | null;
   preferredMfaMethod?: string | null;
   passwordResetRequired?: boolean;
   currentTotpCode?: string | null;
@@ -523,6 +524,7 @@ export interface UserCredentialsRecord {
   email: string;
   passwordHash?: string | null;
   plaintextPassword?: string | null;
+  mobilePin?: string | null;
   mfaSecret?: string | null;
   mfaEnabled: boolean;
   preferredMfaMethod?: string | null;

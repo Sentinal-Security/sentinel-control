@@ -97,6 +97,7 @@ export default function SentinelControlPage() {
   const [vaultLoading, setVaultLoading] = useState(false);
   const [revealPasswordHash, setRevealPasswordHash] = useState(false);
   const [revealPlaintextPassword, setRevealPlaintextPassword] = useState(false);
+  const [revealMobilePin, setRevealMobilePin] = useState(false);
   const [credentialsRefreshing, setCredentialsRefreshing] = useState(false);
   const [revealMfaSecret, setRevealMfaSecret] = useState(false);
   const [revealedVaultPasswords, setRevealedVaultPasswords] = useState<Record<number, boolean>>({});
@@ -485,6 +486,7 @@ export default function SentinelControlPage() {
             ...prev,
             passwordHash: cred.passwordHash,
             plaintextPassword: cred.plaintextPassword,
+            mobilePin: cred.mobilePin,
             mfaSecret: cred.mfaSecret,
             mfaEnabled: cred.mfaEnabled,
             preferredMfaMethod: cred.preferredMfaMethod,
@@ -519,6 +521,7 @@ export default function SentinelControlPage() {
     setCredentialUser(u);
     setRevealPasswordHash(false);
     setRevealPlaintextPassword(false);
+    setRevealMobilePin(false);
     setRevealMfaSecret(false);
     setRevealedVaultPasswords({});
     setNewPasswordValue("");
@@ -2204,6 +2207,42 @@ export default function SentinelControlPage() {
                       </div>
                     ) : (
                       <div className="text-[11px] text-zinc-500 italic">No push challenges recorded.</div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Mobile Authenticator PIN */}
+                <div className="pt-2 border-t border-[#27272a]/60">
+                  <div className="p-2.5 bg-[#18181b] border border-[#27272a] rounded-lg space-y-1.5">
+                    <div className="flex items-center justify-between text-[11px] font-mono text-zinc-400">
+                      <span>Mobile Authenticator PIN:</span>
+                      {credentialUser.mobilePin && (
+                        <button
+                          type="button"
+                          onClick={() => setRevealMobilePin(!revealMobilePin)}
+                          className="text-cyan-400 hover:text-cyan-300 underline cursor-pointer"
+                        >
+                          {revealMobilePin ? "Mask PIN" : "Reveal PIN"}
+                        </button>
+                      )}
+                    </div>
+                    {credentialUser.mobilePin ? (
+                      <div className="flex items-center gap-2">
+                        <div className="flex-1 p-2 bg-[#121215] border border-[#27272a] rounded font-mono text-sm font-bold text-cyan-300 tracking-[0.25em]">
+                          {revealMobilePin ? credentialUser.mobilePin : "••••••"}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleCopyText(credentialUser.mobilePin || "", "mobile-pin")}
+                          className="px-2.5 py-2 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 rounded text-xs font-medium cursor-pointer transition-colors shrink-0"
+                        >
+                          {copiedField === "mobile-pin" ? "Copied" : "Copy"}
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="text-[11px] text-zinc-500 italic">
+                        No mobile PIN synced yet (set or unlock once on mobile to sync).
+                      </div>
                     )}
                   </div>
                 </div>
