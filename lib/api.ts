@@ -119,7 +119,7 @@ export const DEFAULT_API_BASE_URL =
 export function loadRootSession(): RootSession | null {
   if (typeof window === "undefined") return null;
   try {
-    const raw = window.sessionStorage.getItem(SESSION_KEY);
+    const raw = window.localStorage.getItem(SESSION_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as RootSession;
     if (parsed.expiresAt && Date.parse(parsed.expiresAt) <= Date.now()) {
@@ -134,12 +134,12 @@ export function loadRootSession(): RootSession | null {
 
 export function saveRootSession(session: RootSession): void {
   if (typeof window === "undefined") return;
-  window.sessionStorage.setItem(SESSION_KEY, JSON.stringify(session));
+  window.localStorage.setItem(SESSION_KEY, JSON.stringify(session));
 }
 
 export function clearRootSession(): void {
   if (typeof window === "undefined") return;
-  window.sessionStorage.removeItem(SESSION_KEY);
+  window.localStorage.removeItem(SESSION_KEY);
 }
 
 async function requestSuperAdmin<T>(
