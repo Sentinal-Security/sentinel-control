@@ -41,8 +41,9 @@ import {
   MauticStatusRecord,
   UserVaultServiceRecord,
 } from "@/lib/api";
+import MauticPanel from "@/components/MauticPanel";
 
-type ActiveTab = "overview" | "organizations" | "users" | "audit";
+type ActiveTab = "overview" | "organizations" | "users" | "audit" | "mautic";
 
 interface UserDraft {
   fullName: string;
@@ -912,6 +913,18 @@ export default function SentinelControlPage() {
           <span className="px-1.5 py-0.2 rounded text-[10px] font-mono bg-[#27272a] text-zinc-300">
             {auditLogs.length}
           </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab("mautic")}
+          className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer flex items-center gap-2 ${
+            activeTab === "mautic"
+              ? "bg-zinc-100 text-zinc-950 font-semibold"
+              : "text-zinc-400 hover:text-zinc-200 hover:bg-[#18181b]"
+          }`}
+        >
+          <span>Mautic Marketing</span>
         </button>
       </div>
 
@@ -2104,6 +2117,18 @@ export default function SentinelControlPage() {
               </div>
             )}
           </div>
+        )}
+
+        {/* =================================================================== */}
+        {/* TAB 5: MAUTIC MARKETING AUTOMATION (VERCEL PREVIEW REST PROXY)      */}
+        {/* =================================================================== */}
+        {activeTab === "mautic" && session && (
+          <MauticPanel
+            session={session}
+            users={users}
+            onUnauthorized={handleUnauthorized}
+            onBanner={setBanner}
+          />
         )}
 
         {/* =================================================================== */}

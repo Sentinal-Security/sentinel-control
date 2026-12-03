@@ -1,0 +1,424 @@
+"use client";
+
+import React, { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  GlobalUserRecord,
+  MauticProxyOverview,
+  RootSession,
+  fetchMauticProxyOverview,
+  sendMauticProxyEmail,
+  syncUsersToMauticProxy,
+  triggerMauticProxyCampaign,
+} from "@/lib/api";
+
+interface MauticPanelProps {
+  session: RootSession;
+  users: GlobalUserRecord[];
+  onUnauthorized: () => void;
+  onBanner: (banner: { type: "ok" | "err"; text: string }) => void;
+}
+
+export default function MauticPanel({
+  session,
+  users,
+  onUnauthorized,
+  onBanner,
+}: MauticPanelProps) {
+  const [overview, setOverview] = useState<MauticProxyOverview | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [busyAction, setBusyAction] = useState<string | null>(null);
+
+  const [optInOnly, setOptInOnly] = useState(true);
+  const [selectedSegmentId, setSelectedSegmentId] = useState<string>("");
+  const [contactSearch, setContactSearch] = useState("");
+  const [showAdminIframe, setShowAdminIframe] = useState(false);
+
+  const loadOverview = useCallback(async () => {
+    setLoading(true);
+    const res = await fetchMauticProxyOverview(session, onUnauthorized);
+    setLoading(false);
+    if (res.data) {
+      setOverview(res.data);
+      if (!selectedSegmentId && res.data.segments.length > 0) {
+        setSelectedSegmentId(String(res.data.segments[0].id));
+      }
+    } else if (!res.success) {
+      onBanner({ type: "err", text: res.message || "Failed to load Mautic overview." });
+    }
+  }, [session, onUnauthorized, onBanner, selectedSegmentId]);
+
+  useEffect(() => {
+    loadOverview();
+  }, [loadOverview]);
+
+  const usersToSync = useMemo(() => {
+    return optInOnly ? users.filter((u) => Boolean(u.newsletterSubscribed)) : users;
+  }, [users, optInOnly]);
+
+  const filteredContacts = useMemo(() => {
+    const q = contactSearch.trim().toLowerCase();
+    if (!overview) return [];
+    if (!q) return overview.contacts;
+    return overview.contacts.filter((c) => {
+      return (
+        c.email.toLowerCase().includes(q) ||
+        `${c.firstName} ${c.lastName}`.toLowerCase().includes(q) ||
+        c.company.toLowerCase().includes(q) ||
+        c.tags.some((t) => t.toLowerCase().includes(q))
+      );
+    });
+  }, [overview, contactSearch]);
+
+  const handleSyncContacts = async () => {
+    if (usersToSync.length === 0) {
+      onBanner({
+        type: "err",
+        text: optInOnly
+          ? "No users with newsletter opt-in found. Uncheck 'Newsletter Opt-Ins Only' to sync all users."
+          : "No Sentinel users available to sync.",
+      });
+      return;
+    }
+
+    setBusyAction("sync");
+    const segId = selectedSegmentId ? Number(selectedSegmentId) : undefined;
+    const res = await syncUsersToMauticProxy(
+      session,
+      usersToSync.map((u) => ({
+        email: u.email,
+        fullName: u.fullName,
+        company: u.company,
+        subscriptionTier: u.subscriptionTier,
+        newsletterSubscribed: Boolean(u.newsletterSubscribed),
+      })),
+      segId,
+      onUnauthorized
+    );
+    setBusyAction(null);
+
+    if (res.success && res.data) {
+      onBanner({
+        type: "ok",
+        text: `Synced ${res.data.syncedCount} Sentinel user(s) to Mautic (${res.data.mode}).`,
+      });
+      await loadOverview();
+    } else {
+      onBanner({ type: "err", text: res.message || "Failed to sync users to Mautic." });
+    }
+  };
+
+  const handleSendEmail = async (emailId: number) => {
+    setBusyAction(`email-${emailId}`);
+    const res = await sendMauticProxyEmail(session, { emailId, mode: "segment" }, onUnauthorized);
+    setBusyAction(null);
+
+    if (res.success && res.data) {
+      onBanner({ type: "ok", text: res.data.message });
+      await loadOverview();
+    } else {
+      onBanner({ type: "err", text: res.message || "Failed to send Mautic email." });
+    }
+  };
+
+  const handleTriggerCampaign = async (campaignId: number) => {
+    const contactIds = (overview?.contacts || []).map((c) => c.id);
+    if (contactIds.length === 0) {
+      onBanner({ type: "err", text: "Sync at least one contact before enrolling into a campaign." });
+      return;
+    }
+
+    setBusyAction(`campaign-${campaignId}`);
+    const res = await triggerMauticProxyCampaign(
+      session,
+      { campaignId, contactIds },
+      onUnauthorized
+    );
+    setBusyAction(null);
+
+    if (res.success && res.data) {
+      onBanner({ type: "ok", text: res.data.message });
+      await loadOverview();
+    } else {
+      onBanner({ type: "err", text: res.message || "Failed to trigger Mautic campaign." });
+    }
+  };
+
+  const modeBadgeClass =
+    overview?.mode === "CONNECTED"
+      ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-300"
+      : overview?.mode === "PREVIEW_MOCK"
+      ? "bg-amber-500/10 border-amber-500/30 text-amber-300"
+      : "bg-rose-500/10 border-rose-500/30 text-rose-300";
+
+  return (
+    <div className="space-y-6">
+      {/* Header Card */}
+      <div className="p-5 rounded-xl bg-[#121215] border border-[#27272a] flex flex-wrap items-center justify-between gap-4">
+        <div className="space-y-1">
+          <div className="flex items-center gap-2.5">
+            <h2 className="text-base font-bold text-white">Mautic Marketing Automation</h2>
+            <span className={`px-2 py-0.5 rounded text-[10px] font-mono border ${modeBadgeClass}`}>
+              {overview?.mode || (loading ? "LOADING" : "UNKNOWN")}
+            </span>
+          </div>
+          <p className="text-xs text-zinc-400">
+            {overview?.statusMessage || "Connecting to /api/mautic/overview..."}
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            disabled={loading}
+            onClick={loadOverview}
+            className="px-3 py-1.5 rounded-lg bg-[#18181b] hover:bg-zinc-800 border border-[#27272a] text-xs font-medium text-zinc-200 cursor-pointer disabled:opacity-50"
+          >
+            {loading ? "Refreshing..." : "Refresh"}
+          </button>
+
+          {overview?.adminUrl && (
+            <>
+              <a
+                href={overview.adminUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="px-3 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-xs font-semibold text-cyan-300"
+              >
+                Open Mautic Admin
+              </a>
+              <button
+                type="button"
+                onClick={() => setShowAdminIframe((prev) => !prev)}
+                className="px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs font-medium text-zinc-200 cursor-pointer"
+              >
+                {showAdminIframe ? "Hide Embedded Admin" : "Embed Admin View"}
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+
+      {/* Optional Embedded Mautic Admin Iframe */}
+      {showAdminIframe && overview?.adminUrl && (
+        <div className="rounded-xl bg-[#121215] border border-[#27272a] overflow-hidden">
+          <div className="px-4 py-2.5 border-b border-[#27272a] flex items-center justify-between text-xs text-zinc-400 font-mono">
+            <span>Embedded Mautic Admin ({overview.adminUrl})</span>
+            <span>If blank, the Mautic host blocks X-Frame-Options; use Open Mautic Admin above.</span>
+          </div>
+          <iframe
+            src={overview.adminUrl}
+            title="Mautic Admin Dashboard"
+            className="w-full h-[540px] bg-white"
+            sandbox="allow-same-origin allow-scripts allow-forms allow-popups"
+          />
+        </div>
+      )}
+
+      {/* KPI Strip */}
+      {overview && (
+        <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
+          <div className="p-4 rounded-xl bg-[#121215] border border-[#27272a]">
+            <div className="text-[11px] font-mono text-zinc-400">MAUTIC CONTACTS</div>
+            <div className="text-2xl font-bold text-white mt-1">{overview.totals.contacts}</div>
+          </div>
+          <div className="p-4 rounded-xl bg-[#121215] border border-[#27272a]">
+            <div className="text-[11px] font-mono text-zinc-400">SEGMENTS</div>
+            <div className="text-2xl font-bold text-white mt-1">{overview.totals.segments}</div>
+          </div>
+          <div className="p-4 rounded-xl bg-[#121215] border border-[#27272a]">
+            <div className="text-[11px] font-mono text-zinc-400">CAMPAIGNS</div>
+            <div className="text-2xl font-bold text-white mt-1">{overview.totals.campaigns}</div>
+          </div>
+          <div className="p-4 rounded-xl bg-[#121215] border border-[#27272a]">
+            <div className="text-[11px] font-mono text-zinc-400">EMAILS SENT</div>
+            <div className="text-2xl font-bold text-cyan-400 mt-1">{overview.totals.emailsSent}</div>
+          </div>
+          <div className="p-4 rounded-xl bg-[#121215] border border-[#27272a]">
+            <div className="text-[11px] font-mono text-zinc-400">EMAILS READ</div>
+            <div className="text-2xl font-bold text-emerald-400 mt-1">{overview.totals.emailsRead}</div>
+          </div>
+        </div>
+      )}
+
+      {/* Contact & Segment Sync Bar */}
+      <div className="p-5 rounded-xl bg-[#121215] border border-[#27272a] space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 className="text-sm font-bold text-white">Sync Sentinel Users to Mautic Contacts</h3>
+            <p className="text-xs text-zinc-400 mt-0.5">
+              Ready to sync {usersToSync.length} user(s) from Sentinel Global Users.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-3">
+            <label className="flex items-center gap-2 text-xs text-zinc-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={optInOnly}
+                onChange={(e) => setOptInOnly(e.target.checked)}
+                className="rounded border-zinc-600 bg-zinc-900"
+              />
+              <span>Newsletter Opt-Ins Only</span>
+            </label>
+
+            {overview && overview.segments.length > 0 && (
+              <select
+                value={selectedSegmentId}
+                onChange={(e) => setSelectedSegmentId(e.target.value)}
+                className="px-3 py-1.5 rounded-lg bg-[#18181b] border border-[#27272a] text-xs text-zinc-200"
+              >
+                <option value="">No Segment Assignment</option>
+                {overview.segments.map((seg) => (
+                  <option key={seg.id} value={seg.id}>
+                    Segment: {seg.name}
+                  </option>
+                ))}
+              </select>
+            )}
+
+            <button
+              type="button"
+              disabled={busyAction === "sync"}
+              onClick={handleSyncContacts}
+              className="px-4 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-xs cursor-pointer disabled:opacity-50"
+            >
+              {busyAction === "sync" ? "Syncing..." : `Sync ${usersToSync.length} User(s)`}
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Emails & Campaigns Grid */}
+      {overview && (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          {/* Mautic Emails */}
+          <div className="p-5 rounded-xl bg-[#121215] border border-[#27272a] space-y-3">
+            <h3 className="text-sm font-bold text-white">Mautic Email Templates</h3>
+            {overview.emails.length === 0 ? (
+              <p className="text-xs text-zinc-500">No email templates found in Mautic.</p>
+            ) : (
+              <div className="space-y-2.5">
+                {overview.emails.map((em) => (
+                  <div
+                    key={em.id}
+                    className="p-3 rounded-lg bg-[#18181b] border border-[#27272a] flex items-center justify-between gap-3"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-white truncate">{em.name}</div>
+                      <div className="text-[11px] text-zinc-400 truncate">{em.subject}</div>
+                      <div className="text-[10px] font-mono text-zinc-500 mt-1">
+                        Sent: {em.sentCount} | Read: {em.readCount} | Type: {em.emailType}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={busyAction === `email-${em.id}`}
+                      onClick={() => handleSendEmail(em.id)}
+                      className="px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs font-semibold text-zinc-200 shrink-0 cursor-pointer disabled:opacity-50"
+                    >
+                      {busyAction === `email-${em.id}` ? "Sending..." : "Send"}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Mautic Campaigns */}
+          <div className="p-5 rounded-xl bg-[#121215] border border-[#27272a] space-y-3">
+            <h3 className="text-sm font-bold text-white">Mautic Campaigns</h3>
+            {overview.campaigns.length === 0 ? (
+              <p className="text-xs text-zinc-500">No campaigns found in Mautic.</p>
+            ) : (
+              <div className="space-y-2.5">
+                {overview.campaigns.map((cp) => (
+                  <div
+                    key={cp.id}
+                    className="p-3 rounded-lg bg-[#18181b] border border-[#27272a] flex items-center justify-between gap-3"
+                  >
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-white truncate">{cp.name}</div>
+                      <div className="text-[10px] font-mono text-zinc-500 mt-1">
+                        ID #{cp.id} | {cp.isPublished ? "PUBLISHED" : "UNPUBLISHED"}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={busyAction === `campaign-${cp.id}`}
+                      onClick={() => handleTriggerCampaign(cp.id)}
+                      className="px-3 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-xs font-semibold text-emerald-300 shrink-0 cursor-pointer disabled:opacity-50"
+                    >
+                      {busyAction === `campaign-${cp.id}` ? "Enrolling..." : "Enroll Contacts"}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Contacts Table */}
+      {overview && (
+        <div className="rounded-xl bg-[#121215] border border-[#27272a] overflow-hidden">
+          <div className="p-4 border-b border-[#27272a] flex flex-wrap items-center justify-between gap-3">
+            <h3 className="text-sm font-bold text-white">Synced Mautic Contacts</h3>
+            <input
+              type="text"
+              value={contactSearch}
+              onChange={(e) => setContactSearch(e.target.value)}
+              placeholder="Filter contacts by email, company, tag..."
+              className="px-3 py-1.5 rounded-lg bg-[#18181b] border border-[#27272a] text-xs text-white w-full sm:w-72"
+            />
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="border-b border-[#27272a] bg-[#18181b]/60 text-[11px] font-mono text-zinc-400">
+                  <th className="py-2.5 px-3">ID</th>
+                  <th className="py-2.5 px-3">Email</th>
+                  <th className="py-2.5 px-3">Name</th>
+                  <th className="py-2.5 px-3">Company</th>
+                  <th className="py-2.5 px-3">Points</th>
+                  <th className="py-2.5 px-3">Tags</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#27272a]">
+                {filteredContacts.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="py-6 text-center text-zinc-500">
+                      No Mautic contacts match the current filter.
+                    </td>
+                  </tr>
+                ) : (
+                  filteredContacts.map((c) => (
+                    <tr key={c.id} className="hover:bg-[#18181b]/40">
+                      <td className="py-2.5 px-3 font-mono text-zinc-400">#{c.id}</td>
+                      <td className="py-2.5 px-3 text-white font-medium">{c.email}</td>
+                      <td className="py-2.5 px-3 text-zinc-300">
+                        {`${c.firstName} ${c.lastName}`.trim() || "-"}
+                      </td>
+                      <td className="py-2.5 px-3 text-zinc-300">{c.company || "-"}</td>
+                      <td className="py-2.5 px-3 font-mono text-cyan-400">{c.points}</td>
+                      <td className="py-2.5 px-3">
+                        <div className="flex flex-wrap gap-1">
+                          {c.tags.map((tag) => (
+                            <span
+                              key={tag}
+                              className="px-1.5 py-0.5 rounded bg-zinc-800 border border-zinc-700 text-[10px] font-mono text-zinc-300"
+                            >
+                              {tag}
+                            </span>
+                          ))}
+                        </div>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
