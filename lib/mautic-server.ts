@@ -314,7 +314,7 @@ function asRecordList<T>(collection: Record<string, T> | T[] | undefined | null)
   return Object.values(collection);
 }
 
-export async function getMauticOverview(): Promise<MauticOverviewPayload> {
+export async function getMauticOverview(relayContext?: RelayDispatchContext): Promise<MauticOverviewPayload> {
   const cfg = readMauticConfig();
 
   if (isPreviewMockMode(cfg)) {
@@ -383,15 +383,41 @@ export async function getMauticOverview(): Promise<MauticOverviewPayload> {
       dateAdded: cp.dateAdded || null,
     }));
 
-    const emails: MauticEmailItem[] = asRecordList(emailsRes.emails).map((em) => ({
-      id: Number(em.id),
-      name: String(em.name || ""),
-      subject: String(em.subject || ""),
-      emailType: String(em.emailType || "template"),
-      isPublished: Boolean(em.isPublished),
-      sentCount: Number(em.sentCount || 0),
-      readCount: Number(em.readCount || 0),
-    }));
+    const relayMetrics: Record<string, { sentCount?: number; readCount?: number }> = {};
+    if (relayContext && relayContext.authHeader && relayContext.apiBase) {
+      try {
+        const mRes = await fetch(`${relayContext.apiBase}/api/superadmin/mautic/metrics`, {
+          method: "GET",
+          cache: "no-store",
+          headers: { Authorization: relayContext.authHeader },
+        });
+        if (mRes.ok) {
+          const mJson = (await mRes.json()) as {
+            success?: boolean;
+            data?: Record<string, { sentCount?: number; readCount?: number }>;
+          };
+          if (mJson.success && mJson.data) {
+            Object.assign(relayMetrics, mJson.data);
+          }
+        }
+      } catch {
+        // Non-fatal: still display native Mautic overview when backend metrics endpoint is unavailable
+      }
+    }
+
+    const emails: MauticEmailItem[] = asRecordList(emailsRes.emails).map((em) => {
+      const id = Number(em.id);
+      const extra = relayMetrics[String(id)] || {};
+      return {
+        id,
+        name: String(em.name || ""),
+        subject: String(em.subject || ""),
+        emailType: String(em.emailType || "template"),
+        isPublished: Boolean(em.isPublished),
+        sentCount: Number(em.sentCount || 0) + Number(extra.sentCount || 0),
+        readCount: Number(em.readCount || 0) + Number(extra.readCount || 0),
+      };
+    });
 
     const emailsSent = emails.reduce((acc, e) => acc + e.sentCount, 0);
     const emailsRead = emails.reduce((acc, e) => acc + e.readCount, 0);
@@ -553,10 +579,13 @@ export async function dispatchMauticEmail(
     const html = rawHtml || `<html><body><p>${plain.replace(/</g, "&lt;").replace(/>/g, "&gt;")}</p></body></html>`;
     const senderName = (emailObj.fromName || "Sentinel Security").trim();
 
-    const recipientsSet = new Set<string>();
-    const collectContactEmail = (c: any) => {
+    const recipientMap = new Map<string, number>();
+    const collectContact = (c: any) => {
+      const cid = Number(c?.id);
       const addr = String(c?.fields?.all?.email || c?.email || "").trim().toLowerCase();
-      if (addr && addr.includes("@")) recipientsSet.add(addr);
+      if (addr && addr.includes("@") && Number.isFinite(cid) && cid > 0 && !recipientMap.has(addr)) {
+        recipientMap.set(addr, cid);
+      }
     };
 
     if (mode === "contact") {
@@ -564,7 +593,7 @@ export async function dispatchMauticEmail(
         throw new Error("contactId is required when mode is 'contact'.");
       }
       const cRes = await mauticFetch<{ contact?: any }>(cfg, `/api/contacts/${contactId}`);
-      collectContactEmail(cRes.contact);
+      collectContact(cRes.contact);
     } else if (mode === "contacts") {
       const targetIds = new Set((contactIds || []).filter((id) => Number.isFinite(id) && id > 0));
       if (targetIds.size === 0) {
@@ -576,7 +605,7 @@ export async function dispatchMauticEmail(
       );
       for (const c of asRecordList(listRes.contacts)) {
         if (targetIds.has(Number(c?.id))) {
-          collectContactEmail(c);
+          collectContact(c);
         }
       }
     } else {
@@ -588,45 +617,100 @@ export async function dispatchMauticEmail(
           cfg,
           `/api/contacts?search=${encodeURIComponent(`segment:${alias}`)}&limit=100`
         );
-        asRecordList(segContacts.contacts).forEach(collectContactEmail);
+        asRecordList(segContacts.contacts).forEach(collectContact);
       }
-      if (recipientsSet.size === 0) {
+      if (recipientMap.size === 0) {
         const allContacts = await mauticFetch<{ contacts?: Record<string, any> | any[] }>(
           cfg,
           "/api/contacts?limit=100&orderBy=id&orderByDir=desc"
         );
-        asRecordList(allContacts.contacts).forEach(collectContactEmail);
+        asRecordList(allContacts.contacts).forEach(collectContact);
       }
     }
 
-    const recipients = Array.from(recipientsSet);
-    if (recipients.length === 0) {
+    if (recipientMap.size === 0) {
       throw new Error("No synced Mautic contacts found to email. Sync users first.");
     }
 
-    const relayRes = await fetch(`${relayContext.apiBase}/api/superadmin/mautic/relay-send`, {
-      method: "POST",
-      cache: "no-store",
-      headers: {
-        Authorization: relayContext.authHeader,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({ subject, html, senderName, recipients }),
-    });
-    const relayJson = (await relayRes.json().catch(() => ({}))) as {
-      success?: boolean;
-      message?: string;
-      data?: { sentCount?: number };
-    };
-    if (!relayRes.ok || !relayJson.success) {
-      throw new Error(relayJson.message || `Relay dispatch failed (HTTP ${relayRes.status}).`);
+    const nativeEmails = new Set(
+      (process.env.MAUTIC_NATIVE_EMAILS || "ractenopen@gmail.com")
+        .split(",")
+        .map((s) => s.trim().toLowerCase())
+        .filter(Boolean)
+    );
+    const nativeEntries: Array<{ email: string; id: number }> = [];
+    const relayEntries: Array<{ email: string; id: number }> = [];
+    for (const [addr, cid] of recipientMap.entries()) {
+      if (nativeEmails.has(addr)) {
+        nativeEntries.push({ email: addr, id: cid });
+      } else {
+        relayEntries.push({ email: addr, id: cid });
+      }
     }
 
-    const sentCount = Number(relayJson.data?.sentCount ?? recipients.length);
+    let nativeSent = 0;
+    const rewardedIds: number[] = [];
+    for (const entry of nativeEntries) {
+      try {
+        await mauticFetch(cfg, `/api/emails/${emailId}/contact/${entry.id}/send`, { method: "POST" });
+        nativeSent++;
+        rewardedIds.push(entry.id);
+      } catch {
+        relayEntries.push(entry);
+      }
+    }
+
+    let relaySent = 0;
+    if (relayEntries.length > 0) {
+      const relayRes = await fetch(`${relayContext.apiBase}/api/superadmin/mautic/relay-send`, {
+        method: "POST",
+        cache: "no-store",
+        headers: {
+          Authorization: relayContext.authHeader,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          emailId,
+          subject,
+          html,
+          senderName,
+          recipients: relayEntries.map((r) => r.email),
+        }),
+      });
+      const relayJson = (await relayRes.json().catch(() => ({}))) as {
+        success?: boolean;
+        message?: string;
+        data?: { sentCount?: number; sentEmails?: string[] };
+      };
+      if (!relayRes.ok || !relayJson.success) {
+        if (nativeSent === 0) {
+          throw new Error(relayJson.message || `Relay dispatch failed (HTTP ${relayRes.status}).`);
+        }
+      } else {
+        relaySent = Number(relayJson.data?.sentCount ?? relayEntries.length);
+        const deliveredSet = new Set((relayJson.data?.sentEmails || []).map((e) => e.toLowerCase()));
+        for (const entry of relayEntries) {
+          if (deliveredSet.size === 0 || deliveredSet.has(entry.email)) {
+            rewardedIds.push(entry.id);
+          }
+        }
+      }
+    }
+
+    await Promise.all(
+      rewardedIds.map((cid) =>
+        mauticFetch(cfg, `/api/contacts/${cid}/points/plus/10`, {
+          method: "POST",
+          body: JSON.stringify({ eventName: `Mautic Email #${emailId}`, actionName: "Sentinel Dispatch" }),
+        }).catch(() => null)
+      )
+    );
+
+    const totalSent = nativeSent + relaySent;
     return {
       mode: "CONNECTED",
-      sentCount,
-      message: relayJson.message || `Sent Mautic email #${emailId} via relay.sh Gmail SMTP (${sentCount} sent).`,
+      sentCount: totalSent,
+      message: `Dispatched Mautic email #${emailId}: ${nativeSent} native Mautic + ${relaySent} via relay.sh (${totalSent} total, +10 pts each).`,
     };
   }
 
