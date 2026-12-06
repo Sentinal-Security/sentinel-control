@@ -11,6 +11,23 @@ export interface RootSession {
   apiBaseUrl: string;
 }
 
+export interface EmailDiagnosticsRecord {
+  smtpConfigured?: boolean;
+  smtpDown?: boolean;
+  smtpStatus?: string;
+  relayConfigured?: boolean;
+  relayOnline?: boolean;
+  relayStatus?: string;
+  relayError?: string;
+  resendConfigured?: boolean;
+  resendStatus?: string;
+  resendVerifiedDomains?: number;
+  resendOwnerOnlyMode?: boolean;
+  brevoConfigured?: boolean;
+  primaryProvider?: string;
+  message?: string;
+}
+
 export interface PlatformOverview {
   totalOrganizations: number;
   suspendedOrganizations: number;
@@ -23,7 +40,7 @@ export interface PlatformOverview {
   totalAuditLogs: number;
   databaseConnected: boolean;
   databasePingMs: number;
-  emailDiagnostics?: Record<string, unknown>;
+  emailDiagnostics?: EmailDiagnosticsRecord;
   timestamp: string;
 }
 
