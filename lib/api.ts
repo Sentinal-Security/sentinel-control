@@ -647,3 +647,194 @@ export function triggerMauticSendNow(
     onUnauthorized
   );
 }
+
+// ---------------------------------------------------------------------------
+// Mautic REST API Proxy Helpers (Next.js App Router /api/mautic/*)
+// ---------------------------------------------------------------------------
+
+export type MauticProxyMode = "CONNECTED" | "PREVIEW_MOCK" | "ERROR";
+
+export interface MauticProxyContact {
+  id: number;
+  email: string;
+  firstName: string;
+  lastName: string;
+  company: string;
+  points: number;
+  tags: string[];
+  dateAdded: string | null;
+}
+
+export interface MauticProxySegment {
+  id: number;
+  name: string;
+  alias: string;
+  isPublished: boolean;
+}
+
+export interface MauticProxyCampaign {
+  id: number;
+  name: string;
+  isPublished: boolean;
+  dateAdded: string | null;
+}
+
+export interface MauticProxyEmail {
+  id: number;
+  name: string;
+  subject: string;
+  emailType: string;
+  isPublished: boolean;
+  sentCount: number;
+  readCount: number;
+}
+
+export interface MauticProxyOverview {
+  mode: MauticProxyMode;
+  adminUrl: string | null;
+  statusMessage: string;
+  totals: {
+    contacts: number;
+    segments: number;
+    campaigns: number;
+    emails: number;
+    emailsSent: number;
+    emailsRead: number;
+  };
+  contacts: MauticProxyContact[];
+  segments: MauticProxySegment[];
+  campaigns: MauticProxyCampaign[];
+  emails: MauticProxyEmail[];
+}
+
+async function requestMauticProxy<T>(
+  session: RootSession,
+  path: string,
+  options: RequestInit = {},
+  onUnauthorized?: () => void
+): Promise<ApiResponse<T>> {
+  try {
+    const res = await fetch(path, {
+      ...options,
+      cache: "no-store",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${session.token}`,
+        "x-sentinel-api-base": session.apiBaseUrl,
+        ...(options.headers || {}),
+      },
+    });
+    if (res.status === 401) {
+      clearRootSession();
+      if (onUnauthorized) onUnauthorized();
+      return {
+        success: false,
+        message: "Root operator session expired or unauthorized. Please sign in again.",
+      };
+    }
+    return (await res.json()) as ApiResponse<T>;
+  } catch (err) {
+    return {
+      success: false,
+      message: `Mautic proxy request failed: ${err instanceof Error ? err.message : "Network error"}`,
+    };
+  }
+}
+
+export function fetchMauticProxyOverview(session: RootSession, onUnauthorized?: () => void) {
+  return requestMauticProxy<MauticProxyOverview>(
+    session,
+    "/api/mautic/overview",
+    { method: "GET" },
+    onUnauthorized
+  );
+}
+
+export function syncUsersToMauticProxy(
+  session: RootSession,
+  contacts: Array<{
+    email: string;
+    fullName?: string | null;
+    company?: string | null;
+    subscriptionTier?: string | null;
+    newsletterSubscribed?: boolean;
+  }>,
+  segmentId?: number,
+  onUnauthorized?: () => void
+) {
+  return requestMauticProxy<{
+    mode: MauticProxyMode;
+    syncedCount: number;
+    contactIds: number[];
+    segmentAssigned: boolean;
+  }>(
+    session,
+    "/api/mautic/sync-contacts",
+    {
+      method: "POST",
+      body: JSON.stringify({ contacts, segmentId }),
+    },
+    onUnauthorized
+  );
+}
+
+export function sendMauticProxyEmail(
+  session: RootSession,
+  payload: { emailId: number; mode: "segment" | "contact" | "contacts"; contactId?: number; contactIds?: number[] },
+  onUnauthorized?: () => void
+) {
+  return requestMauticProxy<{
+    mode: MauticProxyMode;
+    sentCount: number;
+    message: string;
+  }>(
+    session,
+    "/api/mautic/send-email",
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+    onUnauthorized
+  );
+}
+
+export function toggleMauticProxyPublish(
+  session: RootSession,
+  payload: { targetType: "campaign" | "email" | "all_campaigns"; isPublished: boolean; id?: number },
+  onUnauthorized?: () => void
+) {
+  return requestMauticProxy<{
+    mode: MauticProxyMode;
+    updatedCount: number;
+    isPublished: boolean;
+    message: string;
+  }>(
+    session,
+    "/api/mautic/toggle",
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+    onUnauthorized
+  );
+}
+
+export function triggerMauticProxyCampaign(
+  session: RootSession,
+  payload: { campaignId: number; contactIds: number[] },
+  onUnauthorized?: () => void
+) {
+  return requestMauticProxy<{
+    mode: MauticProxyMode;
+    enrolledCount: number;
+    message: string;
+  }>(
+    session,
+    "/api/mautic/campaigns/trigger",
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+    onUnauthorized
+  );
+}
