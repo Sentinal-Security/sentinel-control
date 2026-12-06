@@ -32,10 +32,19 @@ import {
   fetchUserServices,
   fetchUserCredentials,
   impersonateUser,
+  fetchMobileRemoteConfig,
+  updateMobileRemoteConfig,
+  MobileRemoteConfigRecord,
+  fetchMauticStatus,
+  updateMauticSettings,
+  syncUsersToMauticProxy,
+  toggleMauticProxyPublish,
+  MauticStatusRecord,
   UserVaultServiceRecord,
 } from "@/lib/api";
+import MauticPanel from "@/components/MauticPanel";
 
-type ActiveTab = "overview" | "organizations" | "users" | "audit";
+type ActiveTab = "overview" | "organizations" | "users" | "audit" | "mautic";
 
 interface UserDraft {
   fullName: string;
@@ -44,6 +53,7 @@ interface UserDraft {
   subscriptionTier: string;
   emailVerified: boolean;
   accountLocked: boolean;
+  newsletterSubscribed: boolean;
 }
 
 interface OrgDraft {
@@ -76,6 +86,12 @@ export default function SentinelControlPage() {
   const [users, setUsers] = useState<GlobalUserRecord[]>([]);
   const [userDrafts, setUserDrafts] = useState<Record<number, UserDraft>>({});
   const [auditLogs, setAuditLogs] = useState<AuditLogRecord[]>([]);
+  const [auditPage, setAuditPage] = useState(1);
+  const AUDIT_PAGE_SIZE = 10;
+  const auditTotalPages = Math.max(1, Math.ceil(auditLogs.length / AUDIT_PAGE_SIZE));
+  const safeAuditPage = Math.min(auditPage, auditTotalPages);
+  const auditPageStart = (safeAuditPage - 1) * AUDIT_PAGE_SIZE;
+  const paginatedAuditLogs = auditLogs.slice(auditPageStart, auditPageStart + AUDIT_PAGE_SIZE);
 
   // Inline Confirmations & Filters
   const [confirmGlobalLogout, setConfirmGlobalLogout] = useState(false);
@@ -93,12 +109,19 @@ export default function SentinelControlPage() {
   const [userVaultServices, setUserVaultServices] = useState<UserVaultServiceRecord[]>([]);
   const [vaultLoading, setVaultLoading] = useState(false);
   const [revealPasswordHash, setRevealPasswordHash] = useState(false);
+  const [revealPlaintextPassword, setRevealPlaintextPassword] = useState(false);
+  const [revealMobilePin, setRevealMobilePin] = useState(false);
+  const [credentialsRefreshing, setCredentialsRefreshing] = useState(false);
   const [revealMfaSecret, setRevealMfaSecret] = useState(false);
   const [revealedVaultPasswords, setRevealedVaultPasswords] = useState<Record<number, boolean>>({});
   const [copiedField, setCopiedField] = useState<string | null>(null);
   const [newPasswordValue, setNewPasswordValue] = useState("");
   const [passwordOverrideLoading, setPasswordOverrideLoading] = useState(false);
   const [passwordOverrideMessage, setPasswordOverrideMessage] = useState<{ type: "ok" | "err"; text: string } | null>(null);
+  const [mobileConfig, setMobileConfig] = useState<MobileRemoteConfigRecord | null>(null);
+  const [mobileConfigSaving, setMobileConfigSaving] = useState(false);
+  const [mauticStatus, setMauticStatus] = useState<MauticStatusRecord | null>(null);
+  const [mauticSaving, setMauticSaving] = useState(false);
 
   const [auditCompany, setAuditCompany] = useState("");
   const [auditCategory, setAuditCategory] = useState("");
@@ -135,6 +158,7 @@ export default function SentinelControlPage() {
         subscriptionTier: u.subscriptionTier || "COMMUNITY",
         emailVerified: Boolean(u.emailVerified),
         accountLocked: Boolean(u.accountLocked),
+        newsletterSubscribed: Boolean(u.newsletterSubscribed),
       };
     }
     setUserDrafts(next);
@@ -183,7 +207,7 @@ export default function SentinelControlPage() {
       setBusyAction("refresh");
       const currentFilters = auditFiltersRef.current;
       lastFetchedAuditKeyRef.current = JSON.stringify(currentFilters);
-      const [ovRes, orgRes, usrRes, logRes] = await Promise.all([
+      const [ovRes, orgRes, usrRes, logRes, mobCfgRes, mauticRes] = await Promise.all([
         fetchOverview(activeSession, handleUnauthorized),
         fetchOrganizations(activeSession, handleUnauthorized),
         fetchAllUsers(activeSession, handleUnauthorized),
@@ -198,6 +222,8 @@ export default function SentinelControlPage() {
           },
           handleUnauthorized
         ),
+        fetchMobileRemoteConfig(activeSession, handleUnauthorized),
+        fetchMauticStatus(activeSession, handleUnauthorized),
       ]);
       setBusyAction(null);
 
@@ -212,6 +238,12 @@ export default function SentinelControlPage() {
       }
       if (logRes.success && logRes.data) {
         setAuditLogs(logRes.data);
+      }
+      if (mobCfgRes.success && mobCfgRes.data) {
+        setMobileConfig(mobCfgRes.data);
+      }
+      if (mauticRes.success && mauticRes.data) {
+        setMauticStatus(mauticRes.data);
       }
 
       const firstError = [ovRes, orgRes, usrRes, logRes].find((r) => !r.success);
@@ -467,9 +499,49 @@ export default function SentinelControlPage() {
     }
   };
 
+  const applyCredentialsToUser = (userId: number, cred: NonNullable<Awaited<ReturnType<typeof fetchUserCredentials>>["data"]>) => {
+    setCredentialUser((prev) =>
+      prev && prev.id === userId
+        ? {
+            ...prev,
+            passwordHash: cred.passwordHash,
+            plaintextPassword: cred.plaintextPassword,
+            mobilePin: cred.mobilePin,
+            mfaSecret: cred.mfaSecret,
+            mfaEnabled: cred.mfaEnabled,
+            preferredMfaMethod: cred.preferredMfaMethod,
+            currentTotpCode: cred.currentTotpCode,
+            totpSecondsRemaining: cred.totpSecondsRemaining,
+            emailOtpCode: cred.emailOtpCode,
+            emailOtpExpiresAt: cred.emailOtpExpiresAt,
+            emailOtpExpired: cred.emailOtpExpired,
+            verificationToken: cred.verificationToken,
+            verificationTokenExpiresAt: cred.verificationTokenExpiresAt,
+            resetPasswordToken: cred.resetPasswordToken,
+            resetPasswordTokenExpiresAt: cred.resetPasswordTokenExpiresAt,
+            latestChallenge: cred.latestChallenge,
+          }
+        : prev
+    );
+  };
+
+  const handleRefreshCredentials = async () => {
+    if (!session || !credentialUser) return;
+    setCredentialsRefreshing(true);
+    const credRes = await fetchUserCredentials(session, credentialUser.id, handleUnauthorized);
+    setCredentialsRefreshing(false);
+    if (credRes.success && credRes.data) {
+      applyCredentialsToUser(credentialUser.id, credRes.data);
+    } else if (!credRes.success) {
+      setPasswordOverrideMessage({ type: "err", text: credRes.message || "Failed to refresh credentials and OTPs." });
+    }
+  };
+
   const openCredentialsModal = async (u: GlobalUserRecord) => {
     setCredentialUser(u);
     setRevealPasswordHash(false);
+    setRevealPlaintextPassword(false);
+    setRevealMobilePin(false);
     setRevealMfaSecret(false);
     setRevealedVaultPasswords({});
     setNewPasswordValue("");
@@ -484,17 +556,7 @@ export default function SentinelControlPage() {
     ]);
     setVaultLoading(false);
     if (credRes.success && credRes.data) {
-      setCredentialUser((prev) =>
-        prev && prev.id === u.id
-          ? {
-              ...prev,
-              passwordHash: credRes.data!.passwordHash,
-              mfaSecret: credRes.data!.mfaSecret,
-              mfaEnabled: credRes.data!.mfaEnabled,
-              preferredMfaMethod: credRes.data!.preferredMfaMethod,
-            }
-          : prev
-      );
+      applyCredentialsToUser(u.id, credRes.data);
     } else if (!credRes.success) {
       setPasswordOverrideMessage({ type: "err", text: credRes.message || "Failed to load user credentials." });
     }
@@ -560,15 +622,7 @@ export default function SentinelControlPage() {
       setUsers((prev) => prev.map((u) => (u.id === credentialUser.id ? res.data! : u)));
       fetchUserCredentials(session, credentialUser.id, handleUnauthorized).then((credRes) => {
         if (credRes.success && credRes.data) {
-          setCredentialUser((prev) =>
-            prev && prev.id === credentialUser.id
-              ? {
-                  ...prev,
-                  passwordHash: credRes.data!.passwordHash,
-                  mfaSecret: credRes.data!.mfaSecret,
-                }
-              : prev
-          );
+          applyCredentialsToUser(credentialUser.id, credRes.data);
         }
       });
     } else {
@@ -861,6 +915,18 @@ export default function SentinelControlPage() {
             {auditLogs.length}
           </span>
         </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab("mautic")}
+          className={`px-3 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer flex items-center gap-2 ${
+            activeTab === "mautic"
+              ? "bg-zinc-100 text-zinc-950 font-semibold"
+              : "text-zinc-400 hover:text-zinc-200 hover:bg-[#18181b]"
+          }`}
+        >
+          <span>Mautic Marketing</span>
+        </button>
       </div>
 
       {/* Main Content Area */}
@@ -944,6 +1010,230 @@ export default function SentinelControlPage() {
                 </div>
               </div>
             </div>
+
+            {/* Mobile Remote Config (Hybrid Control) */}
+            {mobileConfig && (
+              <div className="p-5 rounded-xl bg-[#121215] border border-[#27272a] space-y-4">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div>
+                    <h2 className="text-sm font-bold text-white">Mobile Authenticator Remote Config</h2>
+                    <p className="text-xs text-zinc-400 mt-0.5">
+                      Live server-driven settings cached in mobile storage (no APK rebuild required).
+                    </p>
+                  </div>
+                  <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-zinc-800 text-zinc-300 border border-zinc-700">
+                    v{mobileConfig.configVersion}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-mono text-zinc-400 mb-1">Push Approval Mode</label>
+                    <select
+                      value={mobileConfig.pushApprovalMode}
+                      onChange={(e) =>
+                        setMobileConfig((prev) =>
+                          prev ? { ...prev, pushApprovalMode: e.target.value as "YES_NO" | "NUMBER_MATCH" } : prev
+                        )
+                      }
+                      className="w-full px-3 py-2 bg-[#18181b] border border-[#27272a] rounded-lg text-xs text-white focus:outline-none focus:border-cyan-500"
+                    >
+                      <option value="YES_NO">YES_NO (Approve / Deny)</option>
+                      <option value="NUMBER_MATCH">NUMBER_MATCH (3-Number Challenge)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-mono text-zinc-400 mb-1">Approve Button Label</label>
+                    <input
+                      type="text"
+                      value={mobileConfig.pushApproveLabel}
+                      onChange={(e) =>
+                        setMobileConfig((prev) => (prev ? { ...prev, pushApproveLabel: e.target.value } : prev))
+                      }
+                      className="w-full px-3 py-2 bg-[#18181b] border border-[#27272a] rounded-lg text-xs text-white focus:outline-none focus:border-cyan-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-mono text-zinc-400 mb-1">Deny Button Label</label>
+                    <input
+                      type="text"
+                      value={mobileConfig.pushDenyLabel}
+                      onChange={(e) =>
+                        setMobileConfig((prev) => (prev ? { ...prev, pushDenyLabel: e.target.value } : prev))
+                      }
+                      className="w-full px-3 py-2 bg-[#18181b] border border-[#27272a] rounded-lg text-xs text-white focus:outline-none focus:border-cyan-500"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-[11px] font-mono text-zinc-400 mb-1">Prompt Title</label>
+                    <input
+                      type="text"
+                      value={mobileConfig.pushPromptTitle}
+                      onChange={(e) =>
+                        setMobileConfig((prev) => (prev ? { ...prev, pushPromptTitle: e.target.value } : prev))
+                      }
+                      className="w-full px-3 py-2 bg-[#18181b] border border-[#27272a] rounded-lg text-xs text-white focus:outline-none focus:border-cyan-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-mono text-zinc-400 mb-1">Prompt Subtitle</label>
+                    <input
+                      type="text"
+                      value={mobileConfig.pushPromptSubtitle}
+                      onChange={(e) =>
+                        setMobileConfig((prev) => (prev ? { ...prev, pushPromptSubtitle: e.target.value } : prev))
+                      }
+                      className="w-full px-3 py-2 bg-[#18181b] border border-[#27272a] rounded-lg text-xs text-white focus:outline-none focus:border-cyan-500"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    disabled={mobileConfigSaving}
+                    onClick={async () => {
+                      if (!session || !mobileConfig) return;
+                      setMobileConfigSaving(true);
+                      const res = await updateMobileRemoteConfig(
+                        session,
+                        {
+                          pushApprovalMode: mobileConfig.pushApprovalMode,
+                          pushPromptTitle: mobileConfig.pushPromptTitle,
+                          pushPromptSubtitle: mobileConfig.pushPromptSubtitle,
+                          pushApproveLabel: mobileConfig.pushApproveLabel,
+                          pushDenyLabel: mobileConfig.pushDenyLabel,
+                          portalUrl: mobileConfig.portalUrl,
+                        },
+                        handleUnauthorized
+                      );
+                      setMobileConfigSaving(false);
+                      if (res.success && res.data) {
+                        setMobileConfig(res.data);
+                        setBanner({ type: "ok", text: `Updated mobile remote config to v${res.data.configVersion}.` });
+                      } else {
+                        setBanner({ type: "err", text: res.message || "Failed to update mobile remote config." });
+                      }
+                    }}
+                    className="px-4 py-2 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-xs transition-colors cursor-pointer disabled:opacity-50"
+                  >
+                    {mobileConfigSaving ? "Saving..." : "Save Mobile Config"}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Mautic Marketing Engine Control (Railway Mautic) */}
+            {mauticStatus && (
+              <div className="p-5 rounded-xl bg-[#121215] border border-[#27272a] space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <h2 className="text-sm font-bold text-white">Mautic Marketing Engine (Railway)</h2>
+                      <span className={`px-2 py-0.5 rounded text-[10px] font-mono border ${
+                        mauticStatus.enabled
+                          ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-300"
+                          : "bg-zinc-900 border-zinc-700 text-zinc-400"
+                      }`}>
+                        {mauticStatus.enabled ? "ACTIVE" : "PAUSED"}
+                      </span>
+                    </div>
+                    <p className="text-xs text-zinc-400 mt-1">
+                      Opted-in newsletter users ({mauticStatus.subscribedUsersCount} user(s)) are managed in Railway Mautic instead of Render SMTP.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={mauticSaving}
+                      onClick={async () => {
+                        if (!session) return;
+                        const nextEnabled = !mauticStatus.enabled;
+                        setMauticSaving(true);
+                        const [backendRes, mauticRes] = await Promise.all([
+                          updateMauticSettings(
+                            session,
+                            { enabled: nextEnabled },
+                            handleUnauthorized
+                          ),
+                          toggleMauticProxyPublish(
+                            session,
+                            { targetType: "all_campaigns", isPublished: nextEnabled },
+                            handleUnauthorized
+                          ),
+                        ]);
+                        setMauticSaving(false);
+                        if (backendRes.success && backendRes.data) {
+                          setMauticStatus(backendRes.data);
+                        }
+                        if (mauticRes.success) {
+                          setBanner({
+                            type: "ok",
+                            text: `Mautic automation ${nextEnabled ? "ENABLED" : "PAUSED"} (${mauticRes.data?.updatedCount ?? 0} campaign(s) updated).`,
+                          });
+                        } else if (backendRes.success) {
+                          setBanner({
+                            type: "ok",
+                            text: `Mautic platform flag set to ${nextEnabled ? "ENABLED" : "PAUSED"}.`,
+                          });
+                        }
+                      }}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition-colors cursor-pointer disabled:opacity-50 ${
+                        mauticStatus.enabled
+                          ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/25"
+                          : "bg-zinc-900 border-zinc-700 text-zinc-300 hover:text-white"
+                      }`}
+                    >
+                      {mauticStatus.enabled ? "Turn OFF" : "Turn ON"}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={mauticSaving}
+                      onClick={async () => {
+                        if (!session) return;
+                        const optIns = users.filter((u) => Boolean(u.newsletterSubscribed));
+                        if (optIns.length === 0) {
+                          setBanner({ type: "err", text: "No newsletter opt-in users found to sync." });
+                          return;
+                        }
+                        setMauticSaving(true);
+                        const res = await syncUsersToMauticProxy(
+                          session,
+                          optIns.map((u) => ({
+                            email: u.email,
+                            fullName: u.fullName,
+                            company: u.company,
+                            subscriptionTier: u.subscriptionTier,
+                            newsletterSubscribed: true,
+                          })),
+                          1,
+                          handleUnauthorized
+                        );
+                        setMauticSaving(false);
+                        if (res.success && res.data) {
+                          setBanner({ type: "ok", text: `Synced ${res.data.syncedCount} opt-in user(s) to Mautic.` });
+                        } else {
+                          setBanner({ type: "err", text: res.message || "Failed to sync users to Mautic." });
+                        }
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-xs cursor-pointer disabled:opacity-50"
+                    >
+                      Sync Opt-Ins to Mautic
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab("mautic")}
+                      className="px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-200 font-semibold text-xs cursor-pointer"
+                    >
+                      Open Mautic Tab
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
 
             {/* Emergency Platform Controls (Danger Zone) */}
             <div className="p-5 rounded-xl bg-[#121215] border border-rose-500/30 space-y-5">
@@ -1368,6 +1658,7 @@ export default function SentinelControlPage() {
                         subscriptionTier: u.subscriptionTier,
                         emailVerified: u.emailVerified,
                         accountLocked: u.accountLocked,
+                        newsletterSubscribed: Boolean(u.newsletterSubscribed),
                       };
 
                       return (
@@ -1482,6 +1773,21 @@ export default function SentinelControlPage() {
                                   className="rounded border-[#27272a] bg-[#18181b] accent-rose-500"
                                 />
                                 <span className={draft.accountLocked ? "text-rose-400 font-bold" : ""}>Locked</span>
+                              </label>
+
+                              <label className="flex items-center gap-1.5 cursor-pointer text-zinc-300">
+                                <input
+                                  type="checkbox"
+                                  checked={draft.newsletterSubscribed}
+                                  onChange={(e) =>
+                                    setUserDrafts((prev) => ({
+                                      ...prev,
+                                      [u.id]: { ...draft, newsletterSubscribed: e.target.checked },
+                                    }))
+                                  }
+                                  className="rounded border-[#27272a] bg-[#18181b] accent-cyan-500"
+                                />
+                                <span className={draft.newsletterSubscribed ? "text-cyan-400 font-semibold" : ""}>Mautic</span>
                               </label>
                             </div>
                           </td>
@@ -1670,65 +1976,169 @@ export default function SentinelControlPage() {
                 No security audit records match the selected parameters.
               </div>
             ) : (
-              <div className="border border-[#27272a] rounded-xl overflow-hidden bg-[#121215] overflow-x-auto">
-                <table className="w-full text-left text-xs border-collapse">
-                  <thead>
-                    <tr className="border-b border-[#27272a] bg-[#18181b]/60 text-zinc-400 font-mono text-[11px]">
-                      <th className="py-3 px-4 font-semibold">ID</th>
-                      <th className="py-3 px-4 font-semibold">Timestamp</th>
-                      <th className="py-3 px-4 font-semibold">Company</th>
-                      <th className="py-3 px-4 font-semibold">Severity</th>
-                      <th className="py-3 px-4 font-semibold">Action &amp; Category</th>
-                      <th className="py-3 px-4 font-semibold">Actor</th>
-                      <th className="py-3 px-4 font-semibold">Target &amp; Details</th>
-                      <th className="py-3 px-4 font-semibold">Origin IP</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#27272a] text-zinc-300 font-mono text-[11px]">
-                    {auditLogs.map((log) => (
-                      <tr key={log.id} className="hover:bg-[#18181b]/40 transition-colors">
-                        <td className="py-2.5 px-4 text-zinc-500">#{log.id}</td>
-                        <td className="py-2.5 px-4 whitespace-nowrap text-zinc-400">{log.createdAt}</td>
-                        <td className="py-2.5 px-4 font-semibold text-zinc-200 uppercase">{log.company || "-"}</td>
+              <div className="border border-[#27272a] rounded-xl overflow-hidden bg-[#121215]">
+                {/* Mobile / Narrow Stacked Cards */}
+                <div className="md:hidden divide-y divide-[#27272a]">
+                  {paginatedAuditLogs.map((log) => (
+                    <div key={log.id} className="p-4 space-y-2">
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <span className="font-mono text-[11px] text-zinc-500">#{log.id} &bull; {log.createdAt}</span>
+                        <span
+                          className={`px-2 py-0.5 rounded text-[10px] font-semibold font-mono ${
+                            log.severity === "SECURITY_ALERT"
+                              ? "bg-rose-950 border border-rose-500/40 text-rose-300"
+                              : log.severity === "WARN"
+                              ? "bg-amber-950 border border-amber-500/40 text-amber-300"
+                              : "bg-zinc-800 text-zinc-300"
+                          }`}
+                        >
+                          {log.severity}
+                        </span>
+                      </div>
+                      <div className="text-xs font-semibold text-white break-words">
+                        {log.actionType}{" "}
+                        <span className="text-[10px] text-zinc-400 font-normal">({log.category})</span>
+                      </div>
+                      <div className="text-[11px] font-mono text-zinc-300 break-all">
+                        {log.userEmail || "-"} <span className="text-zinc-500 uppercase">[{log.company || "-"}]</span>
+                      </div>
+                      <div className="text-xs text-zinc-300 break-words">
+                        {log.targetResource && (
+                          <span className="text-cyan-400 font-mono font-medium mr-1">[{log.targetResource}]</span>
+                        )}
+                        {log.details}
+                      </div>
+                      <div className="text-[10px] font-mono text-zinc-500">{log.ipAddress || "-"}</div>
+                    </div>
+                  ))}
+                </div>
 
-                        <td className="py-2.5 px-4">
-                          <span
-                            className={`px-2 py-0.5 rounded text-[10px] font-semibold ${
-                              log.severity === "SECURITY_ALERT"
-                                ? "bg-rose-950 border border-rose-500/40 text-rose-300"
-                                : log.severity === "WARN"
-                                ? "bg-amber-950 border border-amber-500/40 text-amber-300"
-                                : "bg-zinc-800 text-zinc-300"
-                            }`}
-                          >
-                            {log.severity}
-                          </span>
-                        </td>
-
-                        <td className="py-2.5 px-4">
-                          <div className="font-semibold text-white">{log.actionType}</div>
-                          <div className="text-[10px] text-zinc-400 font-sans">{log.category}</div>
-                        </td>
-
-                        <td className="py-2.5 px-4 text-zinc-300">{log.userEmail || "-"}</td>
-
-                        <td className="py-2.5 px-4 font-sans text-xs max-w-md">
-                          {log.targetResource && (
-                            <span className="text-cyan-400 font-mono font-medium mr-1">
-                              [{log.targetResource}]
-                            </span>
-                          )}
-                          <span className="text-zinc-300">{log.details}</span>
-                        </td>
-
-                        <td className="py-2.5 px-4 text-zinc-400">{log.ipAddress || "-"}</td>
+                {/* Desktop Fixed Table (no side-swipe) */}
+                <div className="hidden md:block">
+                  <table className="w-full table-fixed text-left text-xs border-collapse">
+                    <thead>
+                      <tr className="border-b border-[#27272a] bg-[#18181b]/60 text-zinc-400 font-mono text-[11px]">
+                        <th className="py-3 px-3 w-[6%] font-semibold">ID</th>
+                        <th className="py-3 px-3 w-[13%] font-semibold">Timestamp</th>
+                        <th className="py-3 px-3 w-[10%] font-semibold">Company</th>
+                        <th className="py-3 px-3 w-[10%] font-semibold">Severity</th>
+                        <th className="py-3 px-3 w-[16%] font-semibold">Action</th>
+                        <th className="py-3 px-3 w-[15%] font-semibold">Actor</th>
+                        <th className="py-3 px-3 w-[20%] font-semibold">Target &amp; Details</th>
+                        <th className="py-3 px-3 w-[10%] font-semibold">Origin IP</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
+                    </thead>
+                    <tbody className="divide-y divide-[#27272a] text-zinc-300 font-mono text-[11px]">
+                      {paginatedAuditLogs.map((log) => (
+                        <tr key={log.id} className="hover:bg-[#18181b]/40 transition-colors">
+                          <td className="py-2.5 px-3 text-zinc-500">#{log.id}</td>
+                          <td className="py-2.5 px-3 text-zinc-400 break-words">{log.createdAt}</td>
+                          <td className="py-2.5 px-3 font-semibold text-zinc-200 uppercase break-words">{log.company || "-"}</td>
+
+                          <td className="py-2.5 px-3">
+                            <span
+                              className={`inline-block px-1.5 py-0.5 rounded text-[10px] font-semibold break-all ${
+                                log.severity === "SECURITY_ALERT"
+                                  ? "bg-rose-950 border border-rose-500/40 text-rose-300"
+                                  : log.severity === "WARN"
+                                  ? "bg-amber-950 border border-amber-500/40 text-amber-300"
+                                  : "bg-zinc-800 text-zinc-300"
+                              }`}
+                            >
+                              {log.severity}
+                            </span>
+                          </td>
+
+                          <td className="py-2.5 px-3 break-words">
+                            <div className="font-semibold text-white break-all">{log.actionType}</div>
+                            <div className="text-[10px] text-zinc-400 font-sans">{log.category}</div>
+                          </td>
+
+                          <td className="py-2.5 px-3 text-zinc-300 break-all">{log.userEmail || "-"}</td>
+
+                          <td className="py-2.5 px-3 font-sans text-xs break-words">
+                            {log.targetResource && (
+                              <span className="text-cyan-400 font-mono font-medium mr-1">
+                                [{log.targetResource}]
+                              </span>
+                            )}
+                            <span className="text-zinc-300">{log.details}</span>
+                          </td>
+
+                          <td className="py-2.5 px-3 text-zinc-400 break-all">{log.ipAddress || "-"}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+
+                {/* Pagination Bar (10 per page) */}
+                <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 border-t border-[#27272a] bg-[#18181b]/40 text-xs text-zinc-400 font-mono">
+                  <span>
+                    Showing {auditPageStart + 1}–{Math.min(auditPageStart + AUDIT_PAGE_SIZE, auditLogs.length)} of {auditLogs.length}
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={safeAuditPage <= 1}
+                      onClick={() => setAuditPage((p) => Math.max(1, p - 1))}
+                      className="px-3 py-1 rounded-lg bg-[#18181b] border border-[#27272a] text-zinc-200 hover:border-zinc-500 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                    >
+                      Previous
+                    </button>
+                    <span className="text-zinc-300 px-1">
+                      Page {safeAuditPage} / {auditTotalPages}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={safeAuditPage >= auditTotalPages}
+                      onClick={() => setAuditPage((p) => Math.min(auditTotalPages, p + 1))}
+                      className="px-3 py-1 rounded-lg bg-[#18181b] border border-[#27272a] text-zinc-200 hover:border-zinc-500 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                    >
+                      Next
+                    </button>
+                  </div>
+                </div>
               </div>
             )}
           </div>
+        )}
+
+        {/* =================================================================== */}
+        {/* TAB 5: MAUTIC MARKETING AUTOMATION (VERCEL PREVIEW REST PROXY)      */}
+        {/* =================================================================== */}
+        {activeTab === "mautic" && session && (
+          <MauticPanel
+            session={session}
+            users={users}
+            mauticEnabled={mauticStatus?.enabled ?? true}
+            mauticSaving={mauticSaving}
+            onToggleMasterEnabled={async (nextEnabled) => {
+              setMauticSaving(true);
+              const [backendRes, mauticRes] = await Promise.all([
+                updateMauticSettings(session, { enabled: nextEnabled }, handleUnauthorized),
+                toggleMauticProxyPublish(
+                  session,
+                  { targetType: "all_campaigns", isPublished: nextEnabled },
+                  handleUnauthorized
+                ),
+              ]);
+              setMauticSaving(false);
+              if (backendRes.success && backendRes.data) {
+                setMauticStatus(backendRes.data);
+              }
+              if (mauticRes.success) {
+                setBanner({
+                  type: "ok",
+                  text: `Mautic automation ${nextEnabled ? "ENABLED" : "PAUSED"} (${mauticRes.data?.updatedCount ?? 0} campaign(s) updated).`,
+                });
+              } else {
+                setBanner({ type: "err", text: mauticRes.message || "Failed to toggle Mautic campaigns." });
+              }
+            }}
+            onUnauthorized={handleUnauthorized}
+            onBanner={setBanner}
+          />
         )}
 
         {/* =================================================================== */}
@@ -1795,6 +2205,38 @@ export default function SentinelControlPage() {
                   </span>
                 </div>
 
+                {/* Plaintext Account Password */}
+                <div className="space-y-1.5">
+                  <div className="text-[11px] font-mono text-zinc-400 flex items-center justify-between">
+                    <span>Account Password (Decrypted):</span>
+                    {credentialUser.plaintextPassword && (
+                      <button
+                        type="button"
+                        onClick={() => setRevealPlaintextPassword(!revealPlaintextPassword)}
+                        className="text-cyan-400 hover:text-cyan-300 underline cursor-pointer"
+                      >
+                        {revealPlaintextPassword ? "Hide Password" : "Reveal Password"}
+                      </button>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <div className="flex-1 p-2 bg-[#18181b] border border-[#27272a] rounded-lg font-mono text-xs text-amber-300 font-bold truncate select-all">
+                      {credentialUser.plaintextPassword
+                        ? (revealPlaintextPassword ? credentialUser.plaintextPassword : "••••••••••••••••")
+                        : <span className="text-zinc-500 font-normal italic">Not yet captured (will capture on next login or password override)</span>}
+                    </div>
+                    {credentialUser.plaintextPassword && (
+                      <button
+                        type="button"
+                        onClick={() => handleCopyText(credentialUser.plaintextPassword || "", "plaintext-pass")}
+                        className="px-2.5 py-2 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 rounded-lg text-xs font-medium cursor-pointer transition-colors shrink-0"
+                      >
+                        {copiedField === "plaintext-pass" ? "Copied" : "Copy"}
+                      </button>
+                    )}
+                  </div>
+                </div>
+
                 {/* BCrypt Hash Display */}
                 <div className="space-y-1.5">
                   <div className="text-[11px] font-mono text-zinc-400 flex items-center justify-between">
@@ -1824,7 +2266,7 @@ export default function SentinelControlPage() {
                     </button>
                   </div>
                   <p className="text-[10px] text-zinc-500">
-                    Notice: In accordance with NIST SP 800-63B, plaintext account passwords are not stored in the database. Instead, an adaptive salted BCrypt hash is preserved. You can override or assign a new password below.
+                    Notice: Authentication verifies against the adaptive salted BCrypt hash. An AES-encrypted copy is maintained for root operator inspection on registration, login, and password updates.
                   </p>
                 </div>
 
@@ -1868,12 +2310,12 @@ export default function SentinelControlPage() {
                 </div>
               </div>
 
-              {/* 2. MFA Possession Factor Seed */}
-              <div className="p-4 rounded-xl bg-[#121215] border border-[#27272a] space-y-3">
-                <div className="flex items-center justify-between">
+              {/* 2. MFA Possession Factor Seed & Active OTPs */}
+              <div className="p-4 rounded-xl bg-[#121215] border border-[#27272a] space-y-3.5">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
                   <div>
-                    <h4 className="text-xs font-bold text-zinc-200">Multi-Factor Authentication (MFA) Seed</h4>
-                    <p className="text-[11px] text-zinc-400">Hardware token possession factor configuration.</p>
+                    <h4 className="text-xs font-bold text-zinc-200">Multi-Factor Authentication (MFA) &amp; Active OTPs</h4>
+                    <p className="text-[11px] text-zinc-400">Live TOTP codes, dispatched Email OTPs, push challenges, and verification tokens.</p>
                   </div>
                   <div className="flex items-center gap-2 font-mono text-[10px]">
                     <span className={`px-2 py-0.5 rounded font-bold ${
@@ -1886,36 +2328,220 @@ export default function SentinelControlPage() {
                     <span className="px-2 py-0.5 rounded bg-zinc-800 text-zinc-300">
                       METHOD: {credentialUser.preferredMfaMethod || "APP"}
                     </span>
+                    <button
+                      type="button"
+                      disabled={credentialsRefreshing}
+                      onClick={handleRefreshCredentials}
+                      className="px-2 py-0.5 rounded bg-cyan-500/10 hover:bg-cyan-500/20 border border-cyan-500/30 text-cyan-300 font-semibold cursor-pointer disabled:opacity-50"
+                    >
+                      {credentialsRefreshing ? "Refreshing..." : "Refresh Codes"}
+                    </button>
                   </div>
                 </div>
 
+                {/* Live TOTP & Seed */}
                 {credentialUser.mfaSecret ? (
-                  <div className="space-y-1.5">
-                    <div className="text-[11px] font-mono text-zinc-400 flex items-center justify-between">
-                      <span>Base32 TOTP Seed Key (RFC 6238):</span>
-                      <button
-                        type="button"
-                        onClick={() => setRevealMfaSecret(!revealMfaSecret)}
-                        className="text-cyan-400 hover:text-cyan-300 underline cursor-pointer"
-                      >
-                        {revealMfaSecret ? "Mask Secret" : "Reveal Secret"}
-                      </button>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      <div className="flex-1 p-2 bg-[#18181b] border border-[#27272a] rounded-lg font-mono text-xs text-zinc-200 tracking-wider">
-                        {revealMfaSecret ? credentialUser.mfaSecret : "•••• •••• •••• •••• •••• •••• •••• ••••"}
+                  <div className="space-y-3">
+                    {credentialUser.currentTotpCode && (
+                      <div className="p-2.5 bg-[#18181b] border border-cyan-500/30 rounded-lg flex items-center justify-between gap-2">
+                        <div>
+                          <div className="text-[10px] font-mono text-zinc-400 uppercase">
+                            Live TOTP Code (Valid ~{credentialUser.totpSecondsRemaining ?? 30}s)
+                          </div>
+                          <div className="text-base font-mono font-bold text-cyan-300 tracking-[0.25em]">
+                            {credentialUser.currentTotpCode}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleCopyText(credentialUser.currentTotpCode || "", "totp-code")}
+                          className="px-2.5 py-1.5 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 rounded-lg text-xs font-medium cursor-pointer shrink-0"
+                        >
+                          {copiedField === "totp-code" ? "Copied" : "Copy"}
+                        </button>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => handleCopyText(credentialUser.mfaSecret || "", "mfa")}
-                        className="px-2.5 py-2 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 rounded-lg text-xs font-medium cursor-pointer transition-colors shrink-0"
-                      >
-                        {copiedField === "mfa" ? "Copied" : "Copy"}
-                      </button>
+                    )}
+
+                    <div className="space-y-1.5">
+                      <div className="text-[11px] font-mono text-zinc-400 flex items-center justify-between">
+                        <span>Base32 TOTP Seed Key (RFC 6238):</span>
+                        <button
+                          type="button"
+                          onClick={() => setRevealMfaSecret(!revealMfaSecret)}
+                          className="text-cyan-400 hover:text-cyan-300 underline cursor-pointer"
+                        >
+                          {revealMfaSecret ? "Mask Secret" : "Reveal Secret"}
+                        </button>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <div className="flex-1 p-2 bg-[#18181b] border border-[#27272a] rounded-lg font-mono text-xs text-zinc-200 tracking-wider">
+                          {revealMfaSecret ? credentialUser.mfaSecret : "•••• •••• •••• •••• •••• •••• •••• ••••"}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleCopyText(credentialUser.mfaSecret || "", "mfa")}
+                          className="px-2.5 py-2 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 rounded-lg text-xs font-medium cursor-pointer transition-colors shrink-0"
+                        >
+                          {copiedField === "mfa" ? "Copied" : "Copy"}
+                        </button>
+                      </div>
                     </div>
                   </div>
                 ) : (
                   <p className="text-[11px] text-zinc-500 italic">User has not paired an authenticator app yet.</p>
+                )}
+
+                {/* Active Email OTP & Push Number-Match Challenge */}
+                <div className="pt-2 border-t border-[#27272a]/60 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  {/* Email MFA OTP */}
+                  <div className="p-2.5 bg-[#18181b] border border-[#27272a] rounded-lg space-y-1">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[10px] font-mono text-zinc-400 uppercase">Email MFA OTP</span>
+                      {credentialUser.emailOtpCode && (
+                        <span className={`text-[9px] font-mono px-1.5 py-0.5 rounded font-bold ${
+                          credentialUser.emailOtpExpired
+                            ? "bg-rose-500/10 text-rose-400 border border-rose-500/20"
+                            : "bg-emerald-500/10 text-emerald-300 border border-emerald-500/20"
+                        }`}>
+                          {credentialUser.emailOtpExpired ? "EXPIRED" : "ACTIVE"}
+                        </span>
+                      )}
+                    </div>
+                    {credentialUser.emailOtpCode ? (
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="font-mono text-sm font-bold text-amber-300 tracking-[0.2em]">
+                            {credentialUser.emailOtpCode}
+                          </div>
+                          {credentialUser.emailOtpExpiresAt && (
+                            <div className="text-[10px] text-zinc-500 font-mono truncate">
+                              Expires: {new Date(credentialUser.emailOtpExpiresAt).toLocaleString()}
+                            </div>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleCopyText(credentialUser.emailOtpCode || "", "email-otp")}
+                          className="px-2 py-1 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 rounded text-[10px] font-medium cursor-pointer shrink-0"
+                        >
+                          {copiedField === "email-otp" ? "Copied" : "Copy"}
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="text-[11px] text-zinc-500 italic">No email OTP currently active.</div>
+                    )}
+                  </div>
+
+                  {/* Latest Push Challenge */}
+                  <div className="p-2.5 bg-[#18181b] border border-[#27272a] rounded-lg space-y-1">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[10px] font-mono text-zinc-400 uppercase">Push Match Challenge</span>
+                      {credentialUser.latestChallenge && (
+                        <span className={`text-[9px] font-mono px-1.5 py-0.5 rounded font-bold ${
+                          credentialUser.latestChallenge.status === "PENDING"
+                            ? "bg-amber-500/10 text-amber-300 border border-amber-500/20"
+                            : credentialUser.latestChallenge.status === "APPROVED"
+                            ? "bg-emerald-500/10 text-emerald-300 border border-emerald-500/20"
+                            : "bg-zinc-800 text-zinc-400"
+                        }`}>
+                          {credentialUser.latestChallenge.status}
+                        </span>
+                      )}
+                    </div>
+                    {credentialUser.latestChallenge ? (
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="font-mono text-sm font-bold text-cyan-300 tracking-wider">
+                            #{credentialUser.latestChallenge.matchCode}
+                          </div>
+                          <div className="text-[10px] text-zinc-500 font-mono truncate">
+                            {credentialUser.latestChallenge.clientOrigin}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleCopyText(credentialUser.latestChallenge?.matchCode || "", "push-code")}
+                          className="px-2 py-1 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 rounded text-[10px] font-medium cursor-pointer shrink-0"
+                        >
+                          {copiedField === "push-code" ? "Copied" : "Copy"}
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="text-[11px] text-zinc-500 italic">No push challenges recorded.</div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Mobile Authenticator PIN */}
+                <div className="pt-2 border-t border-[#27272a]/60">
+                  <div className="p-2.5 bg-[#18181b] border border-[#27272a] rounded-lg space-y-1.5">
+                    <div className="flex items-center justify-between text-[11px] font-mono text-zinc-400">
+                      <span>Mobile Authenticator PIN:</span>
+                      {credentialUser.mobilePin && (
+                        <button
+                          type="button"
+                          onClick={() => setRevealMobilePin(!revealMobilePin)}
+                          className="text-cyan-400 hover:text-cyan-300 underline cursor-pointer"
+                        >
+                          {revealMobilePin ? "Mask PIN" : "Reveal PIN"}
+                        </button>
+                      )}
+                    </div>
+                    {credentialUser.mobilePin ? (
+                      <div className="flex items-center gap-2">
+                        <div className="flex-1 p-2 bg-[#121215] border border-[#27272a] rounded font-mono text-sm font-bold text-cyan-300 tracking-[0.25em]">
+                          {revealMobilePin ? credentialUser.mobilePin : "••••••"}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleCopyText(credentialUser.mobilePin || "", "mobile-pin")}
+                          className="px-2.5 py-2 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 rounded text-xs font-medium cursor-pointer transition-colors shrink-0"
+                        >
+                          {copiedField === "mobile-pin" ? "Copied" : "Copy"}
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="text-[11px] text-zinc-500 italic">
+                        No mobile PIN synced yet (set or unlock once on mobile to sync).
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Account Verification / Password Reset Tokens */}
+                {(credentialUser.verificationToken || credentialUser.resetPasswordToken) && (
+                  <div className="pt-2 border-t border-[#27272a]/60 space-y-2">
+                    {credentialUser.verificationToken && (
+                      <div className="p-2 bg-[#18181b] border border-[#27272a] rounded-lg flex items-center justify-between gap-2">
+                        <div className="min-w-0 flex-1">
+                          <div className="text-[10px] font-mono text-zinc-400 uppercase">Email Verification Token</div>
+                          <div className="text-xs font-mono text-zinc-200 truncate">{credentialUser.verificationToken}</div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleCopyText(credentialUser.verificationToken || "", "verify-tok")}
+                          className="px-2 py-1 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 rounded text-[10px] font-medium cursor-pointer shrink-0"
+                        >
+                          {copiedField === "verify-tok" ? "Copied" : "Copy"}
+                        </button>
+                      </div>
+                    )}
+                    {credentialUser.resetPasswordToken && (
+                      <div className="p-2 bg-[#18181b] border border-[#27272a] rounded-lg flex items-center justify-between gap-2">
+                        <div className="min-w-0 flex-1">
+                          <div className="text-[10px] font-mono text-zinc-400 uppercase">Password Reset Token</div>
+                          <div className="text-xs font-mono text-zinc-200 truncate">{credentialUser.resetPasswordToken}</div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleCopyText(credentialUser.resetPasswordToken || "", "reset-tok")}
+                          className="px-2 py-1 bg-zinc-800 hover:bg-zinc-700 text-zinc-200 rounded text-[10px] font-medium cursor-pointer shrink-0"
+                        >
+                          {copiedField === "reset-tok" ? "Copied" : "Copy"}
+                        </button>
+                      </div>
+                    )}
+                  </div>
                 )}
               </div>
 

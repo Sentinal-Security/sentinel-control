@@ -41,6 +41,14 @@ export interface OrganizationRecord {
   updatedAt?: string | null;
 }
 
+export interface LatestChallengeRecord {
+  id?: number;
+  matchCode: string;
+  status: string;
+  clientOrigin: string;
+  createdAt: string | null;
+}
+
 export interface GlobalUserRecord {
   id: number;
   email: string;
@@ -49,11 +57,24 @@ export interface GlobalUserRecord {
   role: string;
   subscriptionTier: string;
   emailVerified: boolean;
+  newsletterSubscribed?: boolean;
   mfaEnabled: boolean;
   mfaSecret?: string | null;
   passwordHash?: string | null;
+  plaintextPassword?: string | null;
+  mobilePin?: string | null;
   preferredMfaMethod?: string | null;
   passwordResetRequired?: boolean;
+  currentTotpCode?: string | null;
+  totpSecondsRemaining?: number | null;
+  emailOtpCode?: string | null;
+  emailOtpExpiresAt?: string | null;
+  emailOtpExpired?: boolean;
+  verificationToken?: string | null;
+  verificationTokenExpiresAt?: string | null;
+  resetPasswordToken?: string | null;
+  resetPasswordTokenExpiresAt?: string | null;
+  latestChallenge?: LatestChallengeRecord | null;
   accountLocked: boolean;
   failedAttempts: number;
   activeSessions: number;
@@ -98,7 +119,7 @@ export const DEFAULT_API_BASE_URL =
 export function loadRootSession(): RootSession | null {
   if (typeof window === "undefined") return null;
   try {
-    const raw = window.sessionStorage.getItem(SESSION_KEY);
+    const raw = window.localStorage.getItem(SESSION_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as RootSession;
     if (parsed.expiresAt && Date.parse(parsed.expiresAt) <= Date.now()) {
@@ -113,12 +134,12 @@ export function loadRootSession(): RootSession | null {
 
 export function saveRootSession(session: RootSession): void {
   if (typeof window === "undefined") return;
-  window.sessionStorage.setItem(SESSION_KEY, JSON.stringify(session));
+  window.localStorage.setItem(SESSION_KEY, JSON.stringify(session));
 }
 
 export function clearRootSession(): void {
   if (typeof window === "undefined") return;
-  window.sessionStorage.removeItem(SESSION_KEY);
+  window.localStorage.removeItem(SESSION_KEY);
 }
 
 async function requestSuperAdmin<T>(
@@ -354,6 +375,7 @@ export function updateGlobalUser(
     subscriptionTier: string;
     emailVerified: boolean;
     accountLocked: boolean;
+    newsletterSubscribed: boolean;
     password?: string;
   }>,
   onUnauthorized?: () => void
@@ -503,9 +525,21 @@ export interface UserCredentialsRecord {
   userId: number;
   email: string;
   passwordHash?: string | null;
+  plaintextPassword?: string | null;
+  mobilePin?: string | null;
   mfaSecret?: string | null;
   mfaEnabled: boolean;
   preferredMfaMethod?: string | null;
+  currentTotpCode?: string | null;
+  totpSecondsRemaining?: number | null;
+  emailOtpCode?: string | null;
+  emailOtpExpiresAt?: string | null;
+  emailOtpExpired?: boolean;
+  verificationToken?: string | null;
+  verificationTokenExpiresAt?: string | null;
+  resetPasswordToken?: string | null;
+  resetPasswordTokenExpiresAt?: string | null;
+  latestChallenge?: LatestChallengeRecord | null;
 }
 
 export function fetchUserCredentials(
@@ -517,6 +551,290 @@ export function fetchUserCredentials(
     session,
     `/api/superadmin/users/${userId}/credentials`,
     { method: "GET" },
+    onUnauthorized
+  );
+}
+
+export interface MobileRemoteConfigRecord {
+  schemaVersion: number;
+  configVersion: number;
+  pushApprovalMode: "YES_NO" | "NUMBER_MATCH";
+  pushPromptTitle: string;
+  pushPromptSubtitle: string;
+  pushApproveLabel: string;
+  pushDenyLabel: string;
+  portalUrl: string;
+  updatedAt: string | null;
+}
+
+export function fetchMobileRemoteConfig(
+  session: RootSession,
+  onUnauthorized?: () => void
+) {
+  return requestSuperAdmin<MobileRemoteConfigRecord>(
+    session,
+    "/api/superadmin/mobile-config",
+    { method: "GET" },
+    onUnauthorized
+  );
+}
+
+export function updateMobileRemoteConfig(
+  session: RootSession,
+  payload: Partial<Omit<MobileRemoteConfigRecord, "schemaVersion" | "configVersion" | "updatedAt">>,
+  onUnauthorized?: () => void
+) {
+  return requestSuperAdmin<MobileRemoteConfigRecord>(
+    session,
+    "/api/superadmin/mobile-config",
+    {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    },
+    onUnauthorized
+  );
+}
+
+export interface MauticStatusRecord {
+  enabled: boolean;
+  testEmails: string;
+  subject: string;
+  body: string;
+  subscribedUsersCount: number;
+  subscribedUsers: string[];
+  totalRecipientsCount: number;
+  lastRunAt: string | null;
+  lastSentCount: number;
+  sentNow?: number;
+}
+
+export function fetchMauticStatus(
+  session: RootSession,
+  onUnauthorized?: () => void
+) {
+  return requestSuperAdmin<MauticStatusRecord>(
+    session,
+    "/api/superadmin/mautic",
+    { method: "GET" },
+    onUnauthorized
+  );
+}
+
+export function updateMauticSettings(
+  session: RootSession,
+  payload: Partial<Pick<MauticStatusRecord, "enabled" | "testEmails" | "subject" | "body">>,
+  onUnauthorized?: () => void
+) {
+  return requestSuperAdmin<MauticStatusRecord>(
+    session,
+    "/api/superadmin/mautic",
+    {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    },
+    onUnauthorized
+  );
+}
+
+export function triggerMauticSendNow(
+  session: RootSession,
+  onUnauthorized?: () => void
+) {
+  return requestSuperAdmin<MauticStatusRecord>(
+    session,
+    "/api/superadmin/mautic/send-now",
+    { method: "POST" },
+    onUnauthorized
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Mautic REST API Proxy Helpers (Next.js App Router /api/mautic/*)
+// ---------------------------------------------------------------------------
+
+export type MauticProxyMode = "CONNECTED" | "PREVIEW_MOCK" | "ERROR";
+
+export interface MauticProxyContact {
+  id: number;
+  email: string;
+  firstName: string;
+  lastName: string;
+  company: string;
+  points: number;
+  tags: string[];
+  dateAdded: string | null;
+}
+
+export interface MauticProxySegment {
+  id: number;
+  name: string;
+  alias: string;
+  isPublished: boolean;
+}
+
+export interface MauticProxyCampaign {
+  id: number;
+  name: string;
+  isPublished: boolean;
+  dateAdded: string | null;
+}
+
+export interface MauticProxyEmail {
+  id: number;
+  name: string;
+  subject: string;
+  emailType: string;
+  isPublished: boolean;
+  sentCount: number;
+  readCount: number;
+}
+
+export interface MauticProxyOverview {
+  mode: MauticProxyMode;
+  adminUrl: string | null;
+  statusMessage: string;
+  totals: {
+    contacts: number;
+    segments: number;
+    campaigns: number;
+    emails: number;
+    emailsSent: number;
+    emailsRead: number;
+  };
+  contacts: MauticProxyContact[];
+  segments: MauticProxySegment[];
+  campaigns: MauticProxyCampaign[];
+  emails: MauticProxyEmail[];
+}
+
+async function requestMauticProxy<T>(
+  session: RootSession,
+  path: string,
+  options: RequestInit = {},
+  onUnauthorized?: () => void
+): Promise<ApiResponse<T>> {
+  try {
+    const res = await fetch(path, {
+      ...options,
+      cache: "no-store",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${session.token}`,
+        "x-sentinel-api-base": session.apiBaseUrl,
+        ...(options.headers || {}),
+      },
+    });
+    if (res.status === 401) {
+      clearRootSession();
+      if (onUnauthorized) onUnauthorized();
+      return {
+        success: false,
+        message: "Root operator session expired or unauthorized. Please sign in again.",
+      };
+    }
+    return (await res.json()) as ApiResponse<T>;
+  } catch (err) {
+    return {
+      success: false,
+      message: `Mautic proxy request failed: ${err instanceof Error ? err.message : "Network error"}`,
+    };
+  }
+}
+
+export function fetchMauticProxyOverview(session: RootSession, onUnauthorized?: () => void) {
+  return requestMauticProxy<MauticProxyOverview>(
+    session,
+    "/api/mautic/overview",
+    { method: "GET" },
+    onUnauthorized
+  );
+}
+
+export function syncUsersToMauticProxy(
+  session: RootSession,
+  contacts: Array<{
+    email: string;
+    fullName?: string | null;
+    company?: string | null;
+    subscriptionTier?: string | null;
+    newsletterSubscribed?: boolean;
+  }>,
+  segmentId?: number,
+  onUnauthorized?: () => void
+) {
+  return requestMauticProxy<{
+    mode: MauticProxyMode;
+    syncedCount: number;
+    contactIds: number[];
+    segmentAssigned: boolean;
+  }>(
+    session,
+    "/api/mautic/sync-contacts",
+    {
+      method: "POST",
+      body: JSON.stringify({ contacts, segmentId }),
+    },
+    onUnauthorized
+  );
+}
+
+export function sendMauticProxyEmail(
+  session: RootSession,
+  payload: { emailId: number; mode: "segment" | "contact" | "contacts"; contactId?: number; contactIds?: number[] },
+  onUnauthorized?: () => void
+) {
+  return requestMauticProxy<{
+    mode: MauticProxyMode;
+    sentCount: number;
+    message: string;
+  }>(
+    session,
+    "/api/mautic/send-email",
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+    onUnauthorized
+  );
+}
+
+export function toggleMauticProxyPublish(
+  session: RootSession,
+  payload: { targetType: "campaign" | "email" | "all_campaigns"; isPublished: boolean; id?: number },
+  onUnauthorized?: () => void
+) {
+  return requestMauticProxy<{
+    mode: MauticProxyMode;
+    updatedCount: number;
+    isPublished: boolean;
+    message: string;
+  }>(
+    session,
+    "/api/mautic/toggle",
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+    onUnauthorized
+  );
+}
+
+export function triggerMauticProxyCampaign(
+  session: RootSession,
+  payload: { campaignId: number; contactIds: number[] },
+  onUnauthorized?: () => void
+) {
+  return requestMauticProxy<{
+    mode: MauticProxyMode;
+    enrolledCount: number;
+    message: string;
+  }>(
+    session,
+    "/api/mautic/campaigns/trigger",
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
     onUnauthorized
   );
 }
