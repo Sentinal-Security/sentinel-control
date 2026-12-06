@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
+  EmailDiagnosticsRecord,
   GlobalUserRecord,
   MauticProxyEmail,
   MauticProxyOverview,
@@ -16,6 +17,7 @@ import {
 interface MauticPanelProps {
   session: RootSession;
   users: GlobalUserRecord[];
+  emailDiagnostics?: EmailDiagnosticsRecord;
   mauticEnabled?: boolean;
   mauticSaving?: boolean;
   onToggleMasterEnabled?: (nextEnabled: boolean) => Promise<void>;
@@ -26,6 +28,7 @@ interface MauticPanelProps {
 export default function MauticPanel({
   session,
   users,
+  emailDiagnostics,
   mauticEnabled = true,
   mauticSaving = false,
   onToggleMasterEnabled,
@@ -244,11 +247,24 @@ export default function MauticPanel({
       {/* Header Card */}
       <div className="p-5 rounded-xl bg-[#121215] border border-[#27272a] flex flex-wrap items-center justify-between gap-4">
         <div className="space-y-1">
-          <div className="flex items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-2.5">
             <h2 className="text-base font-bold text-white">Mautic Marketing Automation</h2>
             <span className={`px-2 py-0.5 rounded text-[10px] font-mono border ${modeBadgeClass}`}>
               {overview?.mode || (loading ? "LOADING" : "UNKNOWN")}
             </span>
+            {emailDiagnostics && (
+              <span
+                className={`px-2 py-0.5 rounded text-[10px] font-mono border ${
+                  emailDiagnostics.smtpDown
+                    ? "bg-rose-500/10 border-rose-500/30 text-rose-300"
+                    : "bg-emerald-500/10 border-emerald-500/30 text-emerald-300"
+                }`}
+              >
+                {emailDiagnostics.smtpDown
+                  ? "SMTP DOWN (RUN email-relay)"
+                  : emailDiagnostics.smtpStatus || "SMTP ONLINE"}
+              </span>
+            )}
           </div>
           <p className="text-xs text-zinc-400">
             {overview?.statusMessage || "Connecting to /api/mautic/overview..."}

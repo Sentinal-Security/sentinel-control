@@ -1,5 +1,9 @@
 import { NextResponse } from "next/server";
-import { dispatchMauticEmail, verifyControlPlaneSession } from "@/lib/mautic-server";
+import {
+  dispatchMauticEmail,
+  extractRelayDispatchContext,
+  verifyControlPlaneSession,
+} from "@/lib/mautic-server";
 
 export async function POST(request: Request) {
   const auth = await verifyControlPlaneSession(request);
@@ -22,7 +26,8 @@ export async function POST(request: Request) {
 
     const mode =
       body.mode === "contact" ? "contact" : body.mode === "contacts" ? "contacts" : "segment";
-    const result = await dispatchMauticEmail(emailId, mode, body.contactId, body.contactIds);
+    const relayContext = extractRelayDispatchContext(request);
+    const result = await dispatchMauticEmail(emailId, mode, body.contactId, body.contactIds, relayContext);
     return NextResponse.json({
       success: true,
       message: result.message,

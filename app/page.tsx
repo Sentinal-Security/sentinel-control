@@ -2183,6 +2183,7 @@ export default function SentinelControlPage() {
           <MauticPanel
             session={session}
             users={users}
+            emailDiagnostics={overview?.emailDiagnostics}
             mauticEnabled={mauticStatus?.enabled ?? true}
             mauticSaving={mauticSaving}
             onToggleMasterEnabled={async (nextEnabled) => {
