@@ -1011,6 +1011,78 @@ export default function SentinelControlPage() {
               </div>
             </div>
 
+            {/* Live SMTP (relay.sh) & Resend 2nd-Fallback Health Card */}
+            {overview?.emailDiagnostics && (
+              <div
+                className={`p-4 rounded-xl border flex flex-wrap items-center justify-between gap-4 ${
+                  overview.emailDiagnostics.smtpDown
+                    ? "bg-rose-950/20 border-rose-500/40"
+                    : "bg-[#121215] border-[#27272a]"
+                }`}
+              >
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span
+                      className={`h-2.5 w-2.5 rounded-full ${
+                        overview.emailDiagnostics.smtpDown
+                          ? "bg-rose-400 animate-pulse"
+                          : "bg-emerald-400"
+                      }`}
+                    />
+                    <span className="text-sm font-bold text-white">
+                      Transactional Email &amp; OTP Delivery
+                    </span>
+                    <span
+                      className={`px-2 py-0.5 rounded text-[10px] font-mono border ${
+                        overview.emailDiagnostics.smtpDown
+                          ? "bg-rose-500/15 border-rose-500/40 text-rose-300"
+                          : "bg-emerald-500/10 border-emerald-500/30 text-emerald-300"
+                      }`}
+                    >
+                      {overview.emailDiagnostics.smtpDown
+                        ? "SMTP DOWN"
+                        : overview.emailDiagnostics.smtpStatus || "SMTP ONLINE"}
+                    </span>
+                    <span
+                      className={`px-2 py-0.5 rounded text-[10px] font-mono border ${
+                        overview.emailDiagnostics.resendConfigured &&
+                        overview.emailDiagnostics.resendStatus === "CONNECTED"
+                          ? "bg-cyan-500/10 border-cyan-500/30 text-cyan-300"
+                          : "bg-zinc-900 border-zinc-700 text-zinc-400"
+                      }`}
+                    >
+                      2ND FALLBACK (RESEND):{" "}
+                      {overview.emailDiagnostics.resendConfigured
+                        ? overview.emailDiagnostics.resendStatus === "CONNECTED"
+                          ? overview.emailDiagnostics.resendOwnerOnlyMode
+                            ? "READY (OWNER-ONLY)"
+                            : "READY"
+                          : overview.emailDiagnostics.resendStatus || "ERROR"
+                        : "UNCONFIGURED"}
+                    </span>
+                  </div>
+                  <p className="text-xs text-zinc-300">
+                    {overview.emailDiagnostics.message ||
+                      overview.emailDiagnostics.primaryProvider ||
+                      "Checking email delivery status..."}
+                  </p>
+                </div>
+                <div className="text-[11px] font-mono text-zinc-400 text-right">
+                  <div>
+                    Active Route:{" "}
+                    <span className="text-zinc-200">
+                      {overview.emailDiagnostics.primaryProvider || "Unknown"}
+                    </span>
+                  </div>
+                  {overview.emailDiagnostics.relayError && (
+                    <div className="text-rose-300 mt-0.5">
+                      Relay Error: {overview.emailDiagnostics.relayError}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
             {/* Mobile Remote Config (Hybrid Control) */}
             {mobileConfig && (
               <div className="p-5 rounded-xl bg-[#121215] border border-[#27272a] space-y-4">
