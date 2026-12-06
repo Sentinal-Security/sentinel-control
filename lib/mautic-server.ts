@@ -1,6 +1,20 @@
 const DEFAULT_API_BASE_URL =
   process.env.NEXT_PUBLIC_API_URL || "https://backend-pi68.onrender.com";
 
+export interface RelayDispatchContext {
+  authHeader: string;
+  apiBase: string;
+}
+
+export function extractRelayDispatchContext(request: Request): RelayDispatchContext {
+  const authHeader = request.headers.get("authorization") || "";
+  const rawBase = request.headers.get("x-sentinel-api-base") || DEFAULT_API_BASE_URL;
+  return {
+    authHeader,
+    apiBase: rawBase.trim().replace(/\/+$/, ""),
+  };
+}
+
 export type MauticConnectionMode = "CONNECTED" | "PREVIEW_MOCK" | "ERROR";
 
 export interface MauticContactItem {
@@ -492,7 +506,8 @@ export async function dispatchMauticEmail(
   emailId: number,
   mode: "segment" | "contact" | "contacts",
   contactId?: number,
-  contactIds?: number[]
+  contactIds?: number[],
+  relayContext?: RelayDispatchContext
 ): Promise<{ mode: MauticConnectionMode; sentCount: number; message: string }> {
   const cfg = readMauticConfig();
 
@@ -511,6 +526,107 @@ export async function dispatchMauticEmail(
       mode: "PREVIEW_MOCK",
       sentCount: increment,
       message: `Preview Mock dispatched email #${emailId} (${increment} recipient(s)).`,
+    };
+  }
+
+  if (relayContext && relayContext.authHeader) {
+    const emailRes = await mauticFetch<{
+      email?: {
+        id?: number;
+        name?: string;
+        subject?: string;
+        customHtml?: string;
+        plainText?: string;
+        fromName?: string;
+        lists?: Array<{ id?: number; alias?: string; name?: string }>;
+      };
+    }>(cfg, `/api/emails/${emailId}`);
+
+    const emailObj = emailRes.email;
+    if (!emailObj) {
+      throw new Error(`Mautic email #${emailId} not found.`);
+    }
+
+    const subject = (emailObj.subject || emailObj.name || `Sentinel Security Update #${emailId}`).trim();
+    const rawHtml = (emailObj.customHtml || "").trim();
+    const plain = (emailObj.plainText || subject).trim();
+    const html = rawHtml || `<html><body><p>${plain.replace(/</g, "&lt;").replace(/>/g, "&gt;")}</p></body></html>`;
+    const senderName = (emailObj.fromName || "Sentinel Security").trim();
+
+    const recipientsSet = new Set<string>();
+    const collectContactEmail = (c: any) => {
+      const addr = String(c?.fields?.all?.email || c?.email || "").trim().toLowerCase();
+      if (addr && addr.includes("@")) recipientsSet.add(addr);
+    };
+
+    if (mode === "contact") {
+      if (!contactId) {
+        throw new Error("contactId is required when mode is 'contact'.");
+      }
+      const cRes = await mauticFetch<{ contact?: any }>(cfg, `/api/contacts/${contactId}`);
+      collectContactEmail(cRes.contact);
+    } else if (mode === "contacts") {
+      const targetIds = new Set((contactIds || []).filter((id) => Number.isFinite(id) && id > 0));
+      if (targetIds.size === 0) {
+        throw new Error("At least one synced Mautic contactId is required.");
+      }
+      const listRes = await mauticFetch<{ contacts?: Record<string, any> | any[] }>(
+        cfg,
+        "/api/contacts?limit=100&orderBy=id&orderByDir=desc"
+      );
+      for (const c of asRecordList(listRes.contacts)) {
+        if (targetIds.has(Number(c?.id))) {
+          collectContactEmail(c);
+        }
+      }
+    } else {
+      const lists = Array.isArray(emailObj.lists) ? emailObj.lists : [];
+      for (const seg of lists) {
+        const alias = String(seg?.alias || "").trim();
+        if (!alias) continue;
+        const segContacts = await mauticFetch<{ contacts?: Record<string, any> | any[] }>(
+          cfg,
+          `/api/contacts?search=${encodeURIComponent(`segment:${alias}`)}&limit=100`
+        );
+        asRecordList(segContacts.contacts).forEach(collectContactEmail);
+      }
+      if (recipientsSet.size === 0) {
+        const allContacts = await mauticFetch<{ contacts?: Record<string, any> | any[] }>(
+          cfg,
+          "/api/contacts?limit=100&orderBy=id&orderByDir=desc"
+        );
+        asRecordList(allContacts.contacts).forEach(collectContactEmail);
+      }
+    }
+
+    const recipients = Array.from(recipientsSet);
+    if (recipients.length === 0) {
+      throw new Error("No synced Mautic contacts found to email. Sync users first.");
+    }
+
+    const relayRes = await fetch(`${relayContext.apiBase}/api/superadmin/mautic/relay-send`, {
+      method: "POST",
+      cache: "no-store",
+      headers: {
+        Authorization: relayContext.authHeader,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ subject, html, senderName, recipients }),
+    });
+    const relayJson = (await relayRes.json().catch(() => ({}))) as {
+      success?: boolean;
+      message?: string;
+      data?: { sentCount?: number };
+    };
+    if (!relayRes.ok || !relayJson.success) {
+      throw new Error(relayJson.message || `Relay dispatch failed (HTTP ${relayRes.status}).`);
+    }
+
+    const sentCount = Number(relayJson.data?.sentCount ?? recipients.length);
+    return {
+      mode: "CONNECTED",
+      sentCount,
+      message: relayJson.message || `Sent Mautic email #${emailId} via relay.sh Gmail SMTP (${sentCount} sent).`,
     };
   }
 
