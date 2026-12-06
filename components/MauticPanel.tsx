@@ -3,17 +3,22 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   GlobalUserRecord,
+  MauticProxyEmail,
   MauticProxyOverview,
   RootSession,
   fetchMauticProxyOverview,
   sendMauticProxyEmail,
   syncUsersToMauticProxy,
+  toggleMauticProxyPublish,
   triggerMauticProxyCampaign,
 } from "@/lib/api";
 
 interface MauticPanelProps {
   session: RootSession;
   users: GlobalUserRecord[];
+  mauticEnabled?: boolean;
+  mauticSaving?: boolean;
+  onToggleMasterEnabled?: (nextEnabled: boolean) => Promise<void>;
   onUnauthorized: () => void;
   onBanner: (banner: { type: "ok" | "err"; text: string }) => void;
 }
@@ -21,6 +26,9 @@ interface MauticPanelProps {
 export default function MauticPanel({
   session,
   users,
+  mauticEnabled = true,
+  mauticSaving = false,
+  onToggleMasterEnabled,
   onUnauthorized,
   onBanner,
 }: MauticPanelProps) {
@@ -149,9 +157,26 @@ export default function MauticPanel({
     }
   };
 
-  const handleSendEmail = async (emailId: number) => {
-    setBusyAction(`email-${emailId}`);
-    const res = await sendMauticProxyEmail(session, { emailId, mode: "segment" }, onUnauthorized);
+  const handleSendEmail = async (em: MauticProxyEmail) => {
+    if (!em.isPublished) {
+      onBanner({ type: "err", text: `Enable "${em.name}" before sending.` });
+      return;
+    }
+    const isTemplate = em.emailType === "template";
+    const contactIds = (overview?.contacts || []).map((c) => c.id);
+    if (isTemplate && contactIds.length === 0) {
+      onBanner({ type: "err", text: "Sync at least one contact before sending a template email." });
+      return;
+    }
+
+    setBusyAction(`email-${em.id}`);
+    const res = await sendMauticProxyEmail(
+      session,
+      isTemplate
+        ? { emailId: em.id, mode: "contacts", contactIds }
+        : { emailId: em.id, mode: "segment" },
+      onUnauthorized
+    );
     setBusyAction(null);
 
     if (res.success && res.data) {
@@ -159,6 +184,28 @@ export default function MauticPanel({
       await loadOverview();
     } else {
       onBanner({ type: "err", text: res.message || "Failed to send Mautic email." });
+    }
+  };
+
+  const handleTogglePublish = async (
+    targetType: "campaign" | "email",
+    id: number,
+    currentlyPublished: boolean
+  ) => {
+    const nextPublished = !currentlyPublished;
+    setBusyAction(`toggle-${targetType}-${id}`);
+    const res = await toggleMauticProxyPublish(
+      session,
+      { targetType, id, isPublished: nextPublished },
+      onUnauthorized
+    );
+    setBusyAction(null);
+
+    if (res.success && res.data) {
+      onBanner({ type: "ok", text: res.data.message });
+      await loadOverview();
+    } else {
+      onBanner({ type: "err", text: res.message || `Failed to update ${targetType} status.` });
     }
   };
 
@@ -209,6 +256,23 @@ export default function MauticPanel({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {onToggleMasterEnabled && (
+            <button
+              type="button"
+              disabled={mauticSaving || busyAction !== null}
+              onClick={async () => {
+                await onToggleMasterEnabled(!mauticEnabled);
+                await loadOverview();
+              }}
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition-colors cursor-pointer disabled:opacity-50 ${
+                mauticEnabled
+                  ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/25"
+                  : "bg-zinc-900 border-zinc-700 text-zinc-300 hover:text-white"
+              }`}
+            >
+              {mauticEnabled ? "Mautic ON (Disable)" : "Mautic OFF (Enable)"}
+            </button>
+          )}
           <button
             type="button"
             disabled={loading}
@@ -531,20 +595,45 @@ export default function MauticPanel({
                     className="p-3 rounded-lg bg-[#18181b] border border-[#27272a] flex items-center justify-between gap-3"
                   >
                     <div className="min-w-0">
-                      <div className="text-xs font-semibold text-white truncate">{em.name}</div>
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs font-semibold text-white truncate">{em.name}</span>
+                        <span
+                          className={`px-1.5 py-0.5 rounded text-[9px] font-mono border ${
+                            em.isPublished
+                              ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-300"
+                              : "bg-zinc-900 border-zinc-700 text-zinc-400"
+                          }`}
+                        >
+                          {em.isPublished ? "ENABLED" : "DISABLED"}
+                        </span>
+                      </div>
                       <div className="text-[11px] text-zinc-400 truncate">{em.subject}</div>
                       <div className="text-[10px] font-mono text-zinc-500 mt-1">
                         Sent: {em.sentCount} | Read: {em.readCount} | Type: {em.emailType}
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      disabled={busyAction === `email-${em.id}`}
-                      onClick={() => handleSendEmail(em.id)}
-                      className="px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs font-semibold text-zinc-200 shrink-0 cursor-pointer disabled:opacity-50"
-                    >
-                      {busyAction === `email-${em.id}` ? "Sending..." : "Send"}
-                    </button>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        disabled={busyAction === `toggle-email-${em.id}`}
+                        onClick={() => handleTogglePublish("email", em.id, em.isPublished)}
+                        className="px-2.5 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-[11px] font-medium text-zinc-300 cursor-pointer disabled:opacity-50"
+                      >
+                        {em.isPublished ? "Disable" : "Enable"}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!em.isPublished || busyAction === `email-${em.id}`}
+                        onClick={() => handleSendEmail(em)}
+                        className="px-3 py-1.5 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-xs font-semibold text-zinc-200 cursor-pointer disabled:opacity-50"
+                      >
+                        {busyAction === `email-${em.id}`
+                          ? "Sending..."
+                          : em.emailType === "template"
+                          ? "Send Synced"
+                          : "Send"}
+                      </button>
+                    </div>
                   </div>
                 ))}
               </div>
@@ -564,19 +653,40 @@ export default function MauticPanel({
                     className="p-3 rounded-lg bg-[#18181b] border border-[#27272a] flex items-center justify-between gap-3"
                   >
                     <div className="min-w-0">
-                      <div className="text-xs font-semibold text-white truncate">{cp.name}</div>
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs font-semibold text-white truncate">{cp.name}</span>
+                        <span
+                          className={`px-1.5 py-0.5 rounded text-[9px] font-mono border ${
+                            cp.isPublished
+                              ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-300"
+                              : "bg-zinc-900 border-zinc-700 text-zinc-400"
+                          }`}
+                        >
+                          {cp.isPublished ? "ENABLED" : "PAUSED"}
+                        </span>
+                      </div>
                       <div className="text-[10px] font-mono text-zinc-500 mt-1">
                         ID #{cp.id} | {cp.isPublished ? "PUBLISHED" : "UNPUBLISHED"}
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      disabled={busyAction === `campaign-${cp.id}`}
-                      onClick={() => handleTriggerCampaign(cp.id)}
-                      className="px-3 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-xs font-semibold text-emerald-300 shrink-0 cursor-pointer disabled:opacity-50"
-                    >
-                      {busyAction === `campaign-${cp.id}` ? "Enrolling..." : "Enroll Contacts"}
-                    </button>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        disabled={busyAction === `toggle-campaign-${cp.id}`}
+                        onClick={() => handleTogglePublish("campaign", cp.id, cp.isPublished)}
+                        className="px-2.5 py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-[11px] font-medium text-zinc-300 cursor-pointer disabled:opacity-50"
+                      >
+                        {cp.isPublished ? "Disable" : "Enable"}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!cp.isPublished || busyAction === `campaign-${cp.id}`}
+                        onClick={() => handleTriggerCampaign(cp.id)}
+                        className="px-3 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-xs font-semibold text-emerald-300 cursor-pointer disabled:opacity-50"
+                      >
+                        {busyAction === `campaign-${cp.id}` ? "Enrolling..." : "Enroll Contacts"}
+                      </button>
+                    </div>
                   </div>
                 ))}
               </div>

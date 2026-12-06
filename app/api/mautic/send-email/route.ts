@@ -10,8 +10,9 @@ export async function POST(request: Request) {
   try {
     const body = (await request.json()) as {
       emailId?: number;
-      mode?: "segment" | "contact";
+      mode?: "segment" | "contact" | "contacts";
       contactId?: number;
+      contactIds?: number[];
     };
 
     const emailId = Number(body.emailId);
@@ -19,8 +20,9 @@ export async function POST(request: Request) {
       return NextResponse.json({ success: false, message: "Valid emailId is required." }, { status: 400 });
     }
 
-    const mode = body.mode === "contact" ? "contact" : "segment";
-    const result = await dispatchMauticEmail(emailId, mode, body.contactId);
+    const mode =
+      body.mode === "contact" ? "contact" : body.mode === "contacts" ? "contacts" : "segment";
+    const result = await dispatchMauticEmail(emailId, mode, body.contactId, body.contactIds);
     return NextResponse.json({
       success: true,
       message: result.message,

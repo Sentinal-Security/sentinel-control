@@ -9,6 +9,7 @@ import {
   mapUserToMauticContactPayload,
   readMauticConfig,
   syncContactsToMautic,
+  toggleMauticPublish,
 } from "../mautic-server.ts";
 
 test("readMauticConfig and isPreviewMockMode default to PREVIEW_MOCK when MAUTIC_BASE_URL is unset", () => {
@@ -81,4 +82,13 @@ test("Preview Mock workflow supports overview, contact sync, email send, and cam
   const enrollRes = await enrollContactsInMauticCampaign(10, syncRes.contactIds);
   assert.equal(enrollRes.mode, "PREVIEW_MOCK");
   assert.equal(enrollRes.enrolledCount, 1);
+
+  const sendTemplateRes = await dispatchMauticEmail(22, "contacts", undefined, syncRes.contactIds);
+  assert.equal(sendTemplateRes.mode, "PREVIEW_MOCK");
+  assert.equal(sendTemplateRes.sentCount, 1);
+
+  const toggleOff = await toggleMauticPublish("all_campaigns", false);
+  assert.equal(toggleOff.mode, "PREVIEW_MOCK");
+  assert.equal(toggleOff.isPublished, false);
+  assert.ok(toggleOff.updatedCount >= 2);
 });

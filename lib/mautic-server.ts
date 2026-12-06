@@ -490,14 +490,20 @@ export async function syncContactsToMautic(
 
 export async function dispatchMauticEmail(
   emailId: number,
-  mode: "segment" | "contact",
-  contactId?: number
+  mode: "segment" | "contact" | "contacts",
+  contactId?: number,
+  contactIds?: number[]
 ): Promise<{ mode: MauticConnectionMode; sentCount: number; message: string }> {
   const cfg = readMauticConfig();
 
   if (isPreviewMockMode(cfg)) {
     const target = mockStore.emails.find((e) => e.id === emailId);
-    const increment = mode === "contact" ? 1 : Math.max(1, mockStore.contacts.length);
+    const increment =
+      mode === "contact"
+        ? 1
+        : mode === "contacts"
+        ? Math.max(1, (contactIds || []).length)
+        : Math.max(1, mockStore.contacts.length);
     if (target) {
       target.sentCount += increment;
     }
@@ -520,6 +526,23 @@ export async function dispatchMauticEmail(
     };
   }
 
+  if (mode === "contacts") {
+    const uniqueIds = Array.from(new Set((contactIds || []).filter((id) => Number.isFinite(id) && id > 0)));
+    if (uniqueIds.length === 0) {
+      throw new Error("At least one synced Mautic contactId is required to send a template email.");
+    }
+    let sentCount = 0;
+    for (const cid of uniqueIds) {
+      await mauticFetch(cfg, `/api/emails/${emailId}/contact/${cid}/send`, { method: "POST" });
+      sentCount++;
+    }
+    return {
+      mode: "CONNECTED",
+      sentCount,
+      message: `Sent Mautic template email #${emailId} to ${sentCount} synced contact(s).`,
+    };
+  }
+
   const res = await mauticFetch<{ sentCount?: number; failed?: number }>(cfg, `/api/emails/${emailId}/send`, {
     method: "POST",
   });
@@ -528,6 +551,93 @@ export async function dispatchMauticEmail(
     mode: "CONNECTED",
     sentCount,
     message: `Triggered Mautic segment email #${emailId} (${sentCount} sent).`,
+  };
+}
+
+export async function toggleMauticPublish(
+  targetType: "campaign" | "email" | "all_campaigns",
+  isPublished: boolean,
+  id?: number
+): Promise<{ mode: MauticConnectionMode; updatedCount: number; isPublished: boolean; message: string }> {
+  const cfg = readMauticConfig();
+
+  if (isPreviewMockMode(cfg)) {
+    if (targetType === "campaign" && id) {
+      const target = mockStore.campaigns.find((c) => c.id === id);
+      if (target) target.isPublished = isPublished;
+      return {
+        mode: "PREVIEW_MOCK",
+        updatedCount: target ? 1 : 0,
+        isPublished,
+        message: `Preview Mock ${isPublished ? "enabled" : "disabled"} campaign #${id}.`,
+      };
+    }
+    if (targetType === "email" && id) {
+      const target = mockStore.emails.find((e) => e.id === id);
+      if (target) target.isPublished = isPublished;
+      return {
+        mode: "PREVIEW_MOCK",
+        updatedCount: target ? 1 : 0,
+        isPublished,
+        message: `Preview Mock ${isPublished ? "enabled" : "disabled"} email #${id}.`,
+      };
+    }
+    mockStore.campaigns.forEach((c) => {
+      c.isPublished = isPublished;
+    });
+    return {
+      mode: "PREVIEW_MOCK",
+      updatedCount: mockStore.campaigns.length,
+      isPublished,
+      message: `Preview Mock ${isPublished ? "enabled" : "disabled"} ${mockStore.campaigns.length} campaign(s).`,
+    };
+  }
+
+  if (targetType === "campaign") {
+    if (!id || id <= 0) throw new Error("Valid campaign id is required.");
+    await mauticFetch(cfg, `/api/campaigns/${id}/edit`, {
+      method: "PATCH",
+      body: JSON.stringify({ isPublished }),
+    });
+    return {
+      mode: "CONNECTED",
+      updatedCount: 1,
+      isPublished,
+      message: `Mautic campaign #${id} ${isPublished ? "enabled (published)" : "disabled (paused)"}.`,
+    };
+  }
+
+  if (targetType === "email") {
+    if (!id || id <= 0) throw new Error("Valid email id is required.");
+    await mauticFetch(cfg, `/api/emails/${id}/edit`, {
+      method: "PATCH",
+      body: JSON.stringify({ isPublished }),
+    });
+    return {
+      mode: "CONNECTED",
+      updatedCount: 1,
+      isPublished,
+      message: `Mautic email #${id} ${isPublished ? "enabled (published)" : "disabled (paused)"}.`,
+    };
+  }
+
+  const campaignsRes = await mauticFetch<{ campaigns?: Record<string, any> | any[] }>(cfg, "/api/campaigns?limit=50");
+  const campaigns = asRecordList(campaignsRes.campaigns);
+  let updatedCount = 0;
+  for (const cp of campaigns) {
+    const cid = Number(cp?.id);
+    if (!Number.isFinite(cid) || cid <= 0) continue;
+    await mauticFetch(cfg, `/api/campaigns/${cid}/edit`, {
+      method: "PATCH",
+      body: JSON.stringify({ isPublished }),
+    });
+    updatedCount++;
+  }
+  return {
+    mode: "CONNECTED",
+    updatedCount,
+    isPublished,
+    message: `${isPublished ? "Enabled" : "Disabled"} ${updatedCount} Mautic campaign(s).`,
   };
 }
 

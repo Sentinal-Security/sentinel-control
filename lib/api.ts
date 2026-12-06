@@ -780,7 +780,7 @@ export function syncUsersToMauticProxy(
 
 export function sendMauticProxyEmail(
   session: RootSession,
-  payload: { emailId: number; mode: "segment" | "contact"; contactId?: number },
+  payload: { emailId: number; mode: "segment" | "contact" | "contacts"; contactId?: number; contactIds?: number[] },
   onUnauthorized?: () => void
 ) {
   return requestMauticProxy<{
@@ -790,6 +790,27 @@ export function sendMauticProxyEmail(
   }>(
     session,
     "/api/mautic/send-email",
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+    onUnauthorized
+  );
+}
+
+export function toggleMauticProxyPublish(
+  session: RootSession,
+  payload: { targetType: "campaign" | "email" | "all_campaigns"; isPublished: boolean; id?: number },
+  onUnauthorized?: () => void
+) {
+  return requestMauticProxy<{
+    mode: MauticProxyMode;
+    updatedCount: number;
+    isPublished: boolean;
+    message: string;
+  }>(
+    session,
+    "/api/mautic/toggle",
     {
       method: "POST",
       body: JSON.stringify(payload),
